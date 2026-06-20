@@ -7,3 +7,10 @@ pydantic-settings>=2.6,<3
 # Whole-database encryption at rest. Bundles the SQLCipher amalgamation and
 # exposes a sqlite3-compatible DBAPI (sqlcipher3.dbapi2) that SQLAlchemy drives.
 sqlcipher3-binary>=0.5,<0.6
+
+# Phase 2 — Gmail read-only OAuth + fetch.
+google-auth>=2.35,<3
+google-auth-oauthlib>=1.2,<2
+google-api-python-client>=2.149,<3
+# Fernet symmetric encryption for OAuth tokens at rest (token_encryption_key).
+cryptography>=43,<46

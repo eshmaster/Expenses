@@ -1,0 +1,176 @@
+"""Gmail fetch service — read-only.
+
+Connects with the stored, encrypted OAuth credentials and pulls recent message
+metadata. We deliberately request `format=metadata` so the Gmail API returns
+only headers, never the message body (constraint #5). Ingestion is idempotent:
+messages are keyed by Gmail's message id, and we skip ids we've already stored.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models import EmailMessage, OAuthCredential
+from app.security import crypto
+from app.services import google_oauth
+
+logger = logging.getLogger("expenses.gmail")
+
+
+def get_connected_account(db: Session) -> OAuthCredential | None:
+    return db.execute(
+        select(OAuthCredential).where(OAuthCredential.provider == "google")
+    ).scalar_one_or_none()
+
+
+def _credentials_from_record(rec: OAuthCredential) -> Credentials:
+    data = json.loads(crypto.decrypt(rec.encrypted_token))
+    return Credentials.from_authorized_user_info(data, scopes=google_oauth.GMAIL_SCOPES)
+
+
+def _save_credentials(
+    db: Session, creds: Credentials, email: str | None = None
+) -> OAuthCredential:
+    rec = get_connected_account(db)
+    encrypted = crypto.encrypt(creds.to_json())
+    scopes = " ".join(creds.scopes or google_oauth.GMAIL_SCOPES)
+    if rec is None:
+        rec = OAuthCredential(
+            provider="google",
+            email_address=email,
+            scopes=scopes,
+            encrypted_token=encrypted,
+        )
+        db.add(rec)
+    else:
+        rec.encrypted_token = encrypted
+        rec.scopes = scopes
+        if email:
+            rec.email_address = email
+    db.commit()
+    db.refresh(rec)
+    return rec
+
+
+def store_credentials_from_flow(db: Session, flow) -> OAuthCredential:
+    """Persist credentials obtained from a completed OAuth flow (encrypted)."""
+    creds = flow.credentials
+    service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+    profile = service.users().getProfile(userId="me").execute()
+    email = profile.get("emailAddress")
+    logger.info("Gmail connected for %s (scopes=%s)", email, creds.scopes)
+    return _save_credentials(db, creds, email=email)
+
+
+def _build_service(db: Session):
+    rec = get_connected_account(db)
+    if rec is None:
+        return None, None
+    creds = _credentials_from_record(rec)
+    # Refresh an expired access token and persist the refreshed credentials.
+    if creds.expired and creds.refresh_token:
+        creds.refresh(GoogleRequest())
+        rec = _save_credentials(db, creds, email=rec.email_address)
+    service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+    return service, rec
+
+
+def disconnect(db: Session) -> bool:
+    rec = get_connected_account(db)
+    if rec is None:
+        return False
+    db.delete(rec)
+    db.commit()
+    return True
+
+
+def sync_recent(db: Session) -> dict:
+    """Fetch metadata for the most recent messages; store new ones idempotently."""
+    service, rec = _build_service(db)
+    if service is None:
+        return {"connected": False, "fetched": 0, "new": 0}
+
+    settings = get_settings()
+    listing = (
+        service.users()
+        .messages()
+        .list(userId="me", maxResults=settings.gmail_fetch_max)
+        .execute()
+    )
+    ids = [m["id"] for m in listing.get("messages", [])]
+
+    new_count = 0
+    for mid in ids:
+        already = db.execute(
+            select(EmailMessage.id).where(EmailMessage.gmail_message_id == mid)
+        ).first()
+        if already:
+            continue  # idempotent: never re-insert a message we've seen
+
+        # metadata format => headers only; the body is never transferred or stored.
+        msg = (
+            service.users()
+            .messages()
+            .get(
+                userId="me",
+                id=mid,
+                format="metadata",
+                metadataHeaders=["From", "Subject", "Date"],
+            )
+            .execute()
+        )
+        headers = {
+            h["name"].lower(): h["value"]
+            for h in msg.get("payload", {}).get("headers", [])
+        }
+        raw_internal = msg.get("internalDate")
+        internal_dt = (
+            datetime.fromtimestamp(int(raw_internal) / 1000, tz=timezone.utc)
+            if raw_internal
+            else None
+        )
+        db.add(
+            EmailMessage(
+                gmail_message_id=mid,
+                thread_id=msg.get("threadId"),
+                from_address=headers.get("from"),
+                subject=headers.get("subject"),
+                internal_date=internal_dt,
+            )
+        )
+        new_count += 1
+
+    db.commit()
+    logger.info(
+        "Gmail sync: %d fetched, %d new (account=%s)",
+        len(ids),
+        new_count,
+        rec.email_address,
+    )
+    return {
+        "connected": True,
+        "email": rec.email_address,
+        "fetched": len(ids),
+        "new": new_count,
+    }
+
+
+def list_messages(db: Session, limit: int = 50) -> list[EmailMessage]:
+    return list(
+        db.execute(
+            select(EmailMessage)
+            .order_by(EmailMessage.internal_date.desc().nullslast())
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
