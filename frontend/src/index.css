@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: "Inter", system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  background-color: theme("colors.canvas");
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Tabular (monospaced) figures so columns of amounts align. */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
