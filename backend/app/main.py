@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import auth, gmail, health
 from app.config import get_settings
 from app.db import Base, engine, verify_encryption
 
@@ -16,8 +16,9 @@ async def lifespan(_app: FastAPI):
     # Fail fast here rather than discovering an unencrypted DB later.
     version = verify_encryption()
     print(f"[Expenses] SQLCipher OK (cipher_version={version})")
-    # Create any tables defined so far. No models yet in Phase 1; this is a no-op
-    # now and the hook for later phases.
+    # Import models so their tables are registered on Base before create_all.
+    from app import models  # noqa: F401
+
     Base.metadata.create_all(bind=engine)
     yield
 
@@ -40,6 +41,8 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
+app.include_router(auth.router)
+app.include_router(gmail.router)
 
 
 @app.get("/")

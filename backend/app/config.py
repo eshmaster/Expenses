@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     # --- Token / field encryption (used from Phase 2 onward) ---
     token_encryption_key: str = Field(default="")
 
+    # --- Google OAuth (Gmail, read-only) ---
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_oauth_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
+    # Where the callback sends the browser back to after connecting (the SPA).
+    frontend_url: str = "http://localhost:5173"
+    # How many recent messages a single "sync" pulls metadata for.
+    gmail_fetch_max: int = 25
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
