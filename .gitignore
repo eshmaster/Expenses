@@ -1,0 +1,46 @@
+# ── Secrets & sensitive data (NEVER commit) ───────────────────────────
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Encrypted database, raw email caches, token stores
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+tokens/
+*.token
+.credentials/
+token_cache*
+
+# ── Python ────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Node / Vite ───────────────────────────────────────────────────────
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# ── Editors / OS / tooling ────────────────────────────────────────────
+.idea/
+.vscode/
+.claude/settings.local.json
+*.swp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+# Phase 1 — scaffold + security baseline.
+# Pinned to compatible ranges; prefer stable, well-documented releases.
+fastapi>=0.115,<0.116
+uvicorn[standard]>=0.34,<0.35
+SQLAlchemy>=2.0,<2.1
+pydantic-settings>=2.6,<3
+# Whole-database encryption at rest. Bundles the SQLCipher amalgamation and
+# exposes a sqlite3-compatible DBAPI (sqlcipher3.dbapi2) that SQLAlchemy drives.
+sqlcipher3-binary>=0.5,<0.6

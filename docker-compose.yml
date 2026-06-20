@@ -1,0 +1,25 @@
+# Expenses — local development stack.
+# Run:  docker compose up --build
+# Frontend: http://localhost:5173   API docs: http://localhost:8000/docs
+services:
+  backend:
+    build: ./backend
+    env_file: .env
+    volumes:
+      - ./backend:/app # bind-mount source for --reload hot reloading
+      - ./data:/app/data # encrypted SQLCipher DB lives here (gitignored)
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    environment:
+      # Inside the compose network the backend is reachable by service name.
+      VITE_API_PROXY_TARGET: http://backend:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules # keep the image's node_modules, don't shadow with host
+    ports:
+      - "5173:5173"
