@@ -36,3 +36,7 @@ def run_lightweight_migrations() -> None:
                             "WHERE processed=1"
                         )
                     )
+            # Drop the obsolete 'processed' column the model no longer populates.
+            # Left behind it would fail NOT NULL on every new insert.
+            if "processed" in cols:
+                conn.execute(text("ALTER TABLE email_messages DROP COLUMN processed"))
