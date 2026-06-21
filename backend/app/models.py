@@ -10,11 +10,12 @@ Phase 2 introduces two tables:
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean,
     DateTime,
     LargeBinary,
+    Numeric,
     String,
     Text,
     func,
@@ -22,6 +23,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+
+# parse_status values for EmailMessage.
+PARSE_PENDING = "pending"  # fetched, not yet parsed
+PARSE_PARSED = "parsed"  # rule parser produced a transaction
+PARSE_UNMATCHED = "unmatched"  # no rule matched -> candidate for LLM (Phase 5)
+PARSE_ERROR = "error"  # parsing raised; left for retry/inspection
 
 
 class OAuthCredential(Base):
@@ -56,9 +63,49 @@ class EmailMessage(Base):
     internal_date: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Marked True once a later phase parses it into a transaction. False = just
-    # fetched. NOTE: no body/snippet column on purpose (constraint #5).
-    processed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Parsing lifecycle (see PARSE_* constants). NOTE: no body/snippet column on
+    # purpose — bodies are fetched at parse time and discarded (constraint #5).
+    parse_status: Mapped[str] = mapped_column(String(16), default=PARSE_PENDING)
     fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+# Where a transaction came from.
+SOURCE_BANK_ALERT = "bank_alert"
+SOURCE_RECEIPT = "receipt"  # LLM-parsed merchant receipt (Phase 5)
+SOURCE_MANUAL = "manual"  # hand-entered (Phase 4)
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Link back to the source email (idempotency anchor for email-derived rows).
+    # Unique so re-parsing a message can never create a duplicate. NULL for
+    # manual entries (SQLite treats multiple NULLs as distinct).
+    gmail_message_id: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True, nullable=True
+    )
+    # Raw merchant string as seen, plus a normalized canonical name.
+    merchant_raw: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    merchant: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3), default="MYR")
+    # "debit" (money out) or "credit" (money in).
+    direction: Mapped[str] = mapped_column(String(8), default="debit")
+    txn_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Last 4 of the card, when present. We store ONLY the last 4 (never the full
+    # PAN); it's useful for reconciliation and is low-sensitivity.
+    card_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(16), default=SOURCE_BANK_ALERT)
+    # 0..1 — rule matches are high; LLM/heuristic lower (drives the review queue).
+    confidence: Mapped[float] = mapped_column(default=1.0)
+    # Which rule template matched, for debugging/audit (no PII).
+    parser: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

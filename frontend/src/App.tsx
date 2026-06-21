@@ -13,15 +13,38 @@ type Message = {
   from: string | null;
   subject: string | null;
   date: string | null;
-  processed: boolean;
+  parse_status: string;
 };
 
-type SyncResult = { connected: boolean; email?: string; fetched: number; new: number };
+type Txn = {
+  id: number;
+  merchant: string | null;
+  amount: string;
+  currency: string;
+  direction: string;
+  date: string | null;
+  card_last4: string | null;
+  category: string | null;
+  source: string;
+  confidence: number;
+  parser: string | null;
+};
+
+type SyncResult = {
+  connected: boolean;
+  fetched?: number;
+  new?: number;
+  parsed?: number;
+  unmatched?: number;
+  errors?: number;
+  created?: number;
+};
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [txns, setTxns] = useState<Txn[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [lastSync, setLastSync] = useState<SyncResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,10 +53,13 @@ export default function App() {
     const r = await fetch("/api/auth/status");
     setAuth(await r.json());
   }, []);
-
   const loadMessages = useCallback(async () => {
     const r = await fetch("/api/gmail/messages");
     if (r.ok) setMessages(await r.json());
+  }, []);
+  const loadTxns = useCallback(async () => {
+    const r = await fetch("/api/transactions");
+    if (r.ok) setTxns(await r.json());
   }, []);
 
   useEffect(() => {
@@ -43,14 +69,14 @@ export default function App() {
       .catch((e) => setError(String(e)));
     loadAuth().catch((e) => setError(String(e)));
     loadMessages().catch(() => {});
+    loadTxns().catch(() => {});
 
-    // Clean up the ?gmail_connected=1 / ?gmail_error=... the callback adds.
     const params = new URLSearchParams(window.location.search);
     if (params.has("gmail_error")) setError(`Gmail: ${params.get("gmail_error")}`);
     if (params.has("gmail_connected") || params.has("gmail_error")) {
       window.history.replaceState({}, "", window.location.pathname);
     }
-  }, [loadAuth, loadMessages]);
+  }, [loadAuth, loadMessages, loadTxns]);
 
   const sync = async () => {
     setSyncing(true);
@@ -59,7 +85,7 @@ export default function App() {
       const r = await fetch("/api/gmail/sync", { method: "POST" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       setLastSync(await r.json());
-      await loadMessages();
+      await Promise.all([loadMessages(), loadTxns()]);
     } catch (e) {
       setError(`Sync failed: ${e}`);
     } finally {
@@ -70,6 +96,7 @@ export default function App() {
   const disconnect = async () => {
     await fetch("/api/auth/disconnect", { method: "POST" });
     setMessages([]);
+    setTxns([]);
     setLastSync(null);
     await loadAuth();
   };
@@ -88,9 +115,7 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-5xl px-6 py-10 space-y-6">
         {error && (
-          <div className="rounded-card bg-red-50 px-4 py-3 text-sm text-money-out">
-            {error}
-          </div>
+          <div className="rounded-card bg-red-50 px-4 py-3 text-sm text-money-out">{error}</div>
         )}
 
         {/* Gmail connection */}
@@ -107,11 +132,7 @@ export default function App() {
                   Not connected. The app requests read-only access only.
                 </p>
               )}
-              {connected && auth?.scopes && (
-                <p className="mt-1 text-xs text-slate-400 break-all">scope: {auth.scopes}</p>
-              )}
             </div>
-
             <div className="flex shrink-0 gap-2">
               {!connected ? (
                 <a
@@ -139,41 +160,84 @@ export default function App() {
               )}
             </div>
           </div>
-
           {lastSync && (
             <p className="mt-4 text-sm text-slate-600">
-              Last sync: fetched {lastSync.fetched}, {lastSync.new} new.
+              Last sync: {lastSync.new ?? 0} new emails ·{" "}
+              <span className="font-medium text-accent-hover">{lastSync.created ?? 0}</span>{" "}
+              transactions created · {lastSync.unmatched ?? 0} unmatched
+              {lastSync.errors ? ` · ${lastSync.errors} errors` : ""}.
             </p>
           )}
         </div>
 
-        {/* Fetched messages (metadata only — no bodies stored) */}
+        {/* Transactions */}
         {connected && (
           <div className="rounded-card bg-card shadow-card p-6">
             <h2 className="text-sm font-medium text-slate-500">
-              Fetched messages{" "}
-              <span className="text-slate-400">({messages.length})</span>
+              Transactions <span className="text-slate-400">({txns.length})</span>
             </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Headers only — message bodies are never stored. Parsing comes in Phase 3.
-            </p>
-            {messages.length === 0 ? (
+            {txns.length === 0 ? (
               <p className="mt-4 text-sm text-slate-400">
-                No messages yet. Hit “Sync now”.
+                None yet. “Sync now” parses bank/card alerts into transactions.
               </p>
             ) : (
               <ul className="mt-4 divide-y divide-slate-100">
+                {txns.map((t) => (
+                  <li key={t.id} className="flex items-center justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-slate-800">
+                          {t.merchant || "(unknown merchant)"}
+                        </span>
+                        {t.confidence < 0.7 && (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                            review
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        {t.date ? new Date(t.date).toLocaleDateString() : "no date"}
+                        {t.card_last4 ? ` · card ••${t.card_last4}` : ""} · {t.source}
+                      </p>
+                    </div>
+                    <span
+                      className={
+                        "shrink-0 text-sm font-semibold tabular-nums " +
+                        (t.direction === "credit" ? "text-money-in" : "text-money-out")
+                      }
+                    >
+                      {t.direction === "credit" ? "+" : "−"}
+                      {t.currency} {Number(t.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Fetched messages */}
+        {connected && (
+          <div className="rounded-card bg-card shadow-card p-6">
+            <h2 className="text-sm font-medium text-slate-500">
+              Fetched messages <span className="text-slate-400">({messages.length})</span>
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Headers only — bodies are fetched at parse time and never stored.
+            </p>
+            {messages.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-400">No messages yet. Hit “Sync now”.</p>
+            ) : (
+              <ul className="mt-4 divide-y divide-slate-100">
                 {messages.map((m) => (
-                  <li key={m.id} className="py-3">
-                    <div className="flex items-baseline justify-between gap-4">
-                      <span className="truncate text-sm font-medium text-slate-800">
+                  <li key={m.id} className="flex items-center justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <span className="block truncate text-sm font-medium text-slate-800">
                         {m.subject || "(no subject)"}
                       </span>
-                      <span className="shrink-0 text-xs tabular-nums text-slate-400">
-                        {m.date ? new Date(m.date).toLocaleDateString() : ""}
-                      </span>
+                      <span className="block truncate text-xs text-slate-500">{m.from}</span>
                     </div>
-                    <p className="truncate text-xs text-slate-500">{m.from}</p>
+                    <StatusChip status={m.parse_status} />
                   </li>
                 ))}
               </ul>
@@ -229,6 +293,25 @@ function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
       }
     >
       {children}
+    </span>
+  );
+}
+
+function StatusChip({ status }: { status: string }) {
+  const map: Record<string, string> = {
+    parsed: "bg-accent-soft text-accent-hover",
+    pending: "bg-slate-100 text-slate-500",
+    unmatched: "bg-amber-50 text-amber-700",
+    error: "bg-red-50 text-money-out",
+  };
+  return (
+    <span
+      className={
+        "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium " +
+        (map[status] ?? "bg-slate-100 text-slate-500")
+      }
+    >
+      {status}
     </span>
   );
 }
