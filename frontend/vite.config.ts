@@ -10,6 +10,9 @@ export default defineConfig({
   server: {
     host: true, // listen on 0.0.0.0 so the container port is reachable
     port: 5173,
+    // File events don't cross the Windows host -> Linux container bind mount
+    // reliably, so HMR misses edits. Polling makes the watcher detect them.
+    watch: { usePolling: true, interval: 300 },
     // Proxy API calls to the backend so the browser only ever talks to :5173.
     proxy: {
       "/api": { target: apiTarget, changeOrigin: true },
