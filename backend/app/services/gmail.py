@@ -19,9 +19,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import EmailMessage, OAuthCredential
+from app.models import (
+    PARSE_ERROR,
+    PARSE_PARSED,
+    PARSE_PENDING,
+    PARSE_UNMATCHED,
+    SOURCE_BANK_ALERT,
+    EmailMessage,
+    OAuthCredential,
+    Transaction,
+)
 from app.security import crypto
 from app.services import google_oauth
+from app.services.parsing import bank_rules
+from app.services.parsing.email_body import extract_plain_text
+from app.services.parsing.merchant import normalize_merchant
 
 logger = logging.getLogger("expenses.gmail")
 
@@ -162,6 +174,110 @@ def sync_recent(db: Session) -> dict:
         "fetched": len(ids),
         "new": new_count,
     }
+
+
+def _fetch_body_text(service, gmail_message_id: str) -> str:
+    """Fetch a message's full payload and return plain text. Caller discards it."""
+    msg = (
+        service.users()
+        .messages()
+        .get(userId="me", id=gmail_message_id, format="full")
+        .execute()
+    )
+    return extract_plain_text(msg.get("payload", {}))
+
+
+def parse_pending(db: Session) -> dict:
+    """Rule-parse all messages still pending. Idempotent: only touches pending
+    rows, and never creates a second transaction for the same message."""
+    service, _rec = _build_service(db)
+    if service is None:
+        return {"connected": False, "parsed": 0, "unmatched": 0, "errors": 0, "created": 0}
+
+    pending = (
+        db.execute(select(EmailMessage).where(EmailMessage.parse_status == PARSE_PENDING))
+        .scalars()
+        .all()
+    )
+    parsed = unmatched = errors = created = 0
+
+    for em in pending:
+        try:
+            body = _fetch_body_text(service, em.gmail_message_id)
+            result = bank_rules.parse_bank_alert(
+                em.from_address, em.subject, body, em.internal_date
+            )
+            # `body` falls out of scope here — never stored, never logged.
+        except Exception:
+            # Log the id only, never the content.
+            logger.exception("Parse error for message %s", em.gmail_message_id)
+            em.parse_status = PARSE_ERROR
+            errors += 1
+            continue
+
+        if result is None:
+            em.parse_status = PARSE_UNMATCHED
+            unmatched += 1
+            continue
+
+        already = db.execute(
+            select(Transaction.id).where(
+                Transaction.gmail_message_id == em.gmail_message_id
+            )
+        ).first()
+        if not already:
+            db.add(
+                Transaction(
+                    gmail_message_id=em.gmail_message_id,
+                    merchant_raw=result.merchant_raw,
+                    merchant=normalize_merchant(result.merchant_raw),
+                    amount=result.amount,
+                    currency=result.currency,
+                    direction=result.direction,
+                    txn_date=result.txn_date,
+                    card_last4=result.card_last4,
+                    source=SOURCE_BANK_ALERT,
+                    confidence=result.confidence,
+                    parser=result.parser,
+                )
+            )
+            created += 1
+        em.parse_status = PARSE_PARSED
+        parsed += 1
+
+    db.commit()
+    logger.info(
+        "Parse: %d parsed, %d unmatched, %d errors, %d transactions created",
+        parsed,
+        unmatched,
+        errors,
+        created,
+    )
+    return {
+        "connected": True,
+        "parsed": parsed,
+        "unmatched": unmatched,
+        "errors": errors,
+        "created": created,
+    }
+
+
+def reset_unparsed_to_pending(db: Session) -> int:
+    """Move unmatched/error messages back to pending so an improved parser can
+    retry them. Does not touch already-parsed messages."""
+    rows = (
+        db.execute(
+            select(EmailMessage).where(
+                EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_ERROR])
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for em in rows:
+        em.parse_status = PARSE_PENDING
+    db.commit()
+    return len(rows)
 
 
 def list_messages(db: Session, limit: int = 50) -> list[EmailMessage]:

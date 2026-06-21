@@ -1,0 +1,38 @@
+"""Lightweight, in-code schema migrations.
+
+create_all() creates missing tables but never ALTERs existing ones. For a
+single-user app this tiny helper is enough to add new columns to tables that
+already exist in a user's database, so we avoid an extra dependency for now.
+
+STOPGAP: if schema changes get more involved, replace this with Alembic.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import inspect, text
+
+from app.db import engine
+
+
+def run_lightweight_migrations() -> None:
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    if "email_messages" in tables:
+        cols = {c["name"] for c in inspector.get_columns("email_messages")}
+        with engine.begin() as conn:
+            if "parse_status" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE email_messages "
+                        "ADD COLUMN parse_status VARCHAR(16) DEFAULT 'pending'"
+                    )
+                )
+                # Carry over the old boolean 'processed' flag if it existed.
+                if "processed" in cols:
+                    conn.execute(
+                        text(
+                            "UPDATE email_messages SET parse_status='parsed' "
+                            "WHERE processed=1"
+                        )
+                    )

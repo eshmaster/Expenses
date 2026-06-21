@@ -5,9 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, gmail, health
+from app.api import auth, gmail, health, transactions
 from app.config import get_settings
 from app.db import Base, engine, verify_encryption
+from app.migrations import run_lightweight_migrations
 
 
 @asynccontextmanager
@@ -20,6 +21,8 @@ async def lifespan(_app: FastAPI):
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    # Apply additive column migrations to pre-existing tables.
+    run_lightweight_migrations()
     yield
 
 
@@ -43,6 +46,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(gmail.router)
+app.include_router(transactions.router)
 
 
 @app.get("/")
