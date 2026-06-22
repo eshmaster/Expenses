@@ -1,13 +1,14 @@
-"""Rule/template-based parser for bank & card transaction alerts.
+"""Rule/template-based parser for bank/card alerts AND known-merchant receipts.
 
-These emails are consistently formatted, so we extract amount + currency +
-direction + merchant + card last-4 + date with regex — no LLM needed (high
-confidence, fully local). Emails that don't yield an amount, or that show no
-"bank-ness" signal, return None and are left for the Phase 5 LLM fallback.
+Two consistent-enough sources are handled with regex here (no LLM, fully local):
+  - bank/card transaction alerts (known bank sender, or a card last-4), and
+  - receipts from known merchant senders (Grab, Nando's, GrabPay, Shopee, ...),
+    where the merchant is known from the sender and we take the total.
 
-This is intentionally conservative and easy to extend: when a real alert doesn't
-parse, add/adjust a pattern here. The body is passed in by the caller, parsed,
-and never stored (constraint #5).
+Anything else — failed transactions, or arbitrary/unknown receipts — returns
+None and is left for the Phase 5 LLM fallback. Intentionally conservative and
+easy to extend: add a sender to KNOWN_BANK_SENDERS / KNOWN_MERCHANT_SENDERS, or
+adjust a pattern. The body is parsed in memory and never stored (constraint #5).
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ class ParsedTransaction:
     txn_date: datetime | None
     card_last4: str | None
     confidence: float
-    parser: str  # which rule/bank matched, for audit
+    parser: str  # which rule/bank/merchant matched, for audit
+    source: str = "bank_alert"  # "bank_alert" | "receipt"
 
 
 # Substring (in the sender address) -> canonical bank name. Add real domains as
@@ -68,6 +70,33 @@ KNOWN_BANK_SENDERS: dict[str, str] = {
     "ocbcnisp": "OCBC NISP",
 }
 
+# Substring (in the sender address) -> canonical merchant name. Receipts from
+# these senders are consistent enough to template here; arbitrary/unknown
+# receipts still fall through to the Phase 5 LLM parser. The merchant is known
+# from the SENDER, so we trust it and only need to extract the amount/total.
+KNOWN_MERCHANT_SENDERS: dict[str, str] = {
+    "grabpay": "GrabPay",
+    "grab.com": "Grab",
+    "grab.my": "Grab",
+    "gojek": "Gojek",
+    "gopay": "GoPay",
+    "nandos": "Nando's",
+    "shopee": "Shopee",
+    "lazada": "Lazada",
+    "foodpanda": "Foodpanda",
+    "deliveroo": "Deliveroo",
+    "tokopedia": "Tokopedia",
+    "uber": "Uber",
+    "airbnb": "Airbnb",
+    "netflix": "Netflix",
+    "spotify": "Spotify",
+    "apple.com": "Apple",
+    "googleplay": "Google Play",
+    "klook": "Klook",
+    "agoda": "Agoda",
+    "booking.com": "Booking.com",
+}
+
 _CURRENCY_MAP = {
     "rm": "MYR", "myr": "MYR",
     "usd": "USD", "us$": "USD", "$": "USD",
@@ -90,6 +119,13 @@ _AMOUNT_INCLUDE_CONTEXT = re.compile(
     r"(spent|paid|debited|charged|purchase|payment|transaction|amount|deducted|"
     r"withdrawn|received|credited|refund|transaksi|pembayaran|pembelian|transfer|"
     r"debet|debit|nominal|jumlah)",
+    re.IGNORECASE,
+)
+
+# On a receipt, the amount we want is the grand total, not subtotals/fees (EN + ID).
+_TOTAL_CONTEXT = re.compile(
+    r"(grand\s+total|total\s+paid|amount\s+paid|total\s+bill|total\s+amount|"
+    r"total\s+bayar|total\s+pembayaran|jumlah\s+bayar|\btotal\b|\bdibayar\b)",
     re.IGNORECASE,
 )
 
@@ -160,6 +196,16 @@ def identify_bank(from_address: str | None) -> str | None:
     return None
 
 
+def identify_merchant_sender(from_address: str | None) -> str | None:
+    if not from_address:
+        return None
+    addr = from_address.lower()
+    for needle, name in KNOWN_MERCHANT_SENDERS.items():
+        if needle in addr:
+            return name
+    return None
+
+
 def _to_decimal_western(raw: str) -> Decimal | None:
     # comma = thousands, dot = decimal
     try:
@@ -176,7 +222,9 @@ def _to_decimal_idr(raw: str) -> Decimal | None:
         return None
 
 
-def _find_amount(text: str) -> tuple[Decimal, str] | None:
+def _find_amount(text: str, include_re: re.Pattern = _AMOUNT_INCLUDE_CONTEXT) -> tuple[Decimal, str] | None:
+    """Find the most likely transaction amount. `include_re` is the context that
+    boosts a candidate: transaction verbs for alerts, "total" words for receipts."""
     # (priority, position, amount, currency)
     candidates: list[tuple[int, int, Decimal, str]] = []
     scanners = (
@@ -192,13 +240,15 @@ def _find_amount(text: str) -> tuple[Decimal, str] | None:
             if amount is None or amount <= 0:
                 continue
             currency = _CURRENCY_MAP.get(m.group(1).lower(), default_currency or "MYR")
-            # Prioritise amounts sitting next to a transaction verb.
-            window = text[max(0, m.start() - 30) : m.end() + 10]
-            priority = 0 if _AMOUNT_INCLUDE_CONTEXT.search(window) else 1
+            # Score on the PRECEDING text only: labels ("Total", "spent") come
+            # before the amount. Looking after would let a following line's
+            # "Total" wrongly boost a fee/subtotal that sits above it.
+            window = text[max(0, m.start() - 35) : m.start()]
+            priority = 0 if include_re.search(window) else 1
             candidates.append((priority, m.start(), amount, currency))
     if not candidates:
         return None
-    candidates.sort(key=lambda c: (c[0], c[1]))  # transaction-context first, else first seen
+    candidates.sort(key=lambda c: (c[0], c[1]))  # context match first, else first seen
     _, _, amount, currency = candidates[0]
     return amount, currency
 
@@ -248,41 +298,66 @@ def _find_merchant(text: str) -> str | None:
     return None
 
 
-def parse_bank_alert(
+def parse_transaction_email(
     from_address: str | None,
     subject: str | None,
     body: str | None,
     fallback_date: datetime | None = None,
 ) -> ParsedTransaction | None:
-    """Return a ParsedTransaction if this looks like a bank/card alert, else None."""
+    """Parse a bank/card alert OR a known-merchant receipt into a transaction.
+
+    Returns None for failed transactions and for anything that isn't a known
+    bank sender, a card alert (card last-4 present), or a known merchant sender
+    — those are left for the Phase 5 LLM parser.
+    """
     haystack = "\n".join(p for p in (subject, body) if p)
     if not haystack.strip():
         return None
 
-    # A failed/declined/"tidak berhasil" alert is not a spend — skip it so it
-    # never becomes a transaction (leave it unmatched).
+    # A failed/declined/"tidak berhasil" alert is not a spend — skip entirely.
     if _FAILED_RE.search(haystack):
         return None
 
+    bank = identify_bank(from_address)
+    merchant_sender = identify_merchant_sender(from_address)
+    last4 = _find_last4(haystack)
+    txn_date = _find_date(haystack) or fallback_date
+
+    is_bankish = bool(bank or last4)
+    if not (is_bankish or merchant_sender):
+        return None  # not ours -> Phase 5 LLM
+
+    # --- Known-merchant receipt: trust the merchant from the sender, take the
+    # total. Only used when it's NOT a bank/card alert (alerts are more precise).
+    if merchant_sender and not is_bankish:
+        found = _find_amount(haystack, include_re=_TOTAL_CONTEXT)
+        if found is None:
+            return None
+        amount, currency = found
+        direction = "credit" if (_CREDIT_RE.search(haystack) and not _DEBIT_RE.search(haystack)) else "debit"
+        has_total = bool(_TOTAL_CONTEXT.search(haystack))
+        confidence = round(0.65 + (0.15 if has_total else 0.0), 2)
+        return ParsedTransaction(
+            amount=amount,
+            currency=currency,
+            direction=direction,
+            merchant_raw=merchant_sender,
+            txn_date=txn_date,
+            card_last4=last4,
+            confidence=confidence,
+            parser=f"receipt:{merchant_sender}",
+            source="receipt",
+        )
+
+    # --- Bank/card alert path.
     found = _find_amount(haystack)
     if found is None:
-        return None  # no amount -> not a parseable alert
-    amount, currency = found
-
-    bank = identify_bank(from_address)
-    last4 = _find_last4(haystack)
-    has_txn_word = bool(_DEBIT_RE.search(haystack) or _CREDIT_RE.search(haystack))
-
-    # "Bank-ness" gate: only the rule parser's job is KNOWN bank/card alerts.
-    # Require a known bank sender or a card last-4. A mere spend-ish word isn't
-    # enough — receipts/promos (Shopee, app subscriptions, etc.) must fall
-    # through to the Phase 5 LLM parser instead of being force-fit here.
-    if not (bank or last4):
         return None
-
+    amount, currency = found
+    has_txn_word = bool(_DEBIT_RE.search(haystack) or _CREDIT_RE.search(haystack))
     direction = "credit" if (_CREDIT_RE.search(haystack) and not _DEBIT_RE.search(haystack)) else "debit"
-    merchant = _find_merchant(haystack)
-    txn_date = _find_date(haystack) or fallback_date
+    # If the alert names a known merchant in its sender, prefer that; else extract.
+    merchant = merchant_sender or _find_merchant(haystack)
 
     confidence = 0.5
     if bank:
@@ -304,4 +379,5 @@ def parse_bank_alert(
         card_last4=last4,
         confidence=confidence,
         parser=f"bank_rules:{bank or 'generic'}",
+        source="bank_alert",
     )
