@@ -207,7 +207,8 @@ export default function App() {
                       }
                     >
                       {t.direction === "credit" ? "+" : "−"}
-                      {t.currency} {Number(t.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {t.currency}{" "}
+                      {Number(t.amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
                   </li>
                 ))}

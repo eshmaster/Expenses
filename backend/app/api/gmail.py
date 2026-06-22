@@ -25,11 +25,16 @@ def sync(db: Session = Depends(get_db)):
 
 
 @router.post("/reparse")
-def reparse(db: Session = Depends(get_db)):
-    """Re-run the parser over previously unmatched/errored messages (for tuning)."""
-    reset = gmail_service.reset_unparsed_to_pending(db)
+def reparse(full: bool = False, db: Session = Depends(get_db)):
+    """Re-run the parser. By default only retries unmatched/errored messages.
+    With full=true, deletes email-derived transactions and re-parses everything
+    (use after the parser logic improves)."""
+    if full:
+        reset = gmail_service.reset_all_email_parsing(db)
+    else:
+        reset = gmail_service.reset_unparsed_to_pending(db)
     result = gmail_service.parse_pending(db)
-    return {"reset_to_pending": reset, **result}
+    return {"reset_to_pending": reset, "full": full, **result}
 
 
 @router.get("/messages")
