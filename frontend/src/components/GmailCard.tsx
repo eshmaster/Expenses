@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AuthStatus } from "../lib";
+import { AuthStatus, LlmStatus } from "../lib";
 
 export type SyncResult = {
   connected: boolean;
@@ -22,13 +22,19 @@ export default function GmailCard({
   auth,
   syncing,
   lastSync,
+  llm,
+  parsingLlm,
   onSync,
+  onParseLlm,
   onDisconnect,
 }: {
   auth: AuthStatus | null;
   syncing: boolean;
   lastSync: SyncResult | null;
+  llm: LlmStatus | null;
+  parsingLlm: boolean;
   onSync: (months: number) => void;
+  onParseLlm: () => void;
   onDisconnect: () => void;
 }) {
   const [months, setMonths] = useState(6);
@@ -94,6 +100,23 @@ export default function GmailCard({
           {lastSync.unmatched ?? 0} unmatched
           {lastSync.errors ? ` · ${lastSync.errors} errors` : ""}.
         </p>
+      )}
+
+      {connected && (
+        <div className="mt-4 flex items-center gap-3 border-t border-slate-100 pt-4">
+          <button
+            onClick={onParseLlm}
+            disabled={parsingLlm || !llm?.configured}
+            className="rounded-lg border border-accent px-3 py-1.5 text-sm font-medium text-accent-hover hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {parsingLlm ? "Parsing receipts…" : "Parse receipts with AI"}
+          </button>
+          <span className="text-xs text-slate-400">
+            {llm?.configured
+              ? `Runs the ${llm.provider} LLM over unmatched emails (PII redacted first).`
+              : "Set an LLM API key in .env to enable the AI receipt parser."}
+          </span>
+        </div>
       )}
     </div>
   );

@@ -40,3 +40,15 @@ def run_lightweight_migrations() -> None:
             # Left behind it would fail NOT NULL on every new insert.
             if "processed" in cols:
                 conn.execute(text("ALTER TABLE email_messages DROP COLUMN processed"))
+
+    if "transactions" in tables:
+        cols = {c["name"] for c in inspector.get_columns("transactions")}
+        with engine.begin() as conn:
+            if "duplicate_of_id" not in cols:
+                conn.execute(
+                    text("ALTER TABLE transactions ADD COLUMN duplicate_of_id INTEGER")
+                )
+            if "reviewed" not in cols:
+                conn.execute(
+                    text("ALTER TABLE transactions ADD COLUMN reviewed BOOLEAN DEFAULT 0")
+                )

@@ -13,7 +13,9 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
+    ForeignKey,
     LargeBinary,
     Numeric,
     String,
@@ -26,9 +28,11 @@ from app.db import Base
 
 # parse_status values for EmailMessage.
 PARSE_PENDING = "pending"  # fetched, not yet parsed
-PARSE_PARSED = "parsed"  # rule parser produced a transaction
-PARSE_UNMATCHED = "unmatched"  # no rule matched -> candidate for LLM (Phase 5)
+PARSE_PARSED = "parsed"  # a parser (rule or LLM) produced a transaction
+PARSE_UNMATCHED = "unmatched"  # no rule matched -> candidate for the LLM (Phase 5)
 PARSE_ERROR = "error"  # parsing raised; left for retry/inspection
+PARSE_LLM_SKIPPED = "llm_skipped"  # LLM judged it not a transaction
+PARSE_LLM_ERROR = "llm_error"  # LLM call/parse failed; retryable
 
 
 class OAuthCredential(Base):
@@ -119,8 +123,15 @@ class Transaction(Base):
     source: Mapped[str] = mapped_column(String(16), default=SOURCE_BANK_ALERT)
     # 0..1 — rule matches are high; LLM/heuristic lower (drives the review queue).
     confidence: Mapped[float] = mapped_column(default=1.0)
-    # Which rule template matched, for debugging/audit (no PII).
+    # Which rule template / LLM matched, for debugging/audit (no PII).
     parser: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Suspected duplicate of another transaction (bank alert + receipt for one
+    # purchase). Set => excluded from dashboard totals until the user resolves it.
+    duplicate_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transactions.id"), nullable=True
+    )
+    # User has confirmed/cleared this from the review queue.
+    reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

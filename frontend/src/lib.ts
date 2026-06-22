@@ -20,7 +20,12 @@ export type Txn = {
   source: string;
   confidence: number;
   parser: string | null;
+  duplicate_of_id: number | null;
+  reviewed: boolean;
+  needs_review: boolean;
 };
+
+export type LlmStatus = { configured: boolean; provider: string };
 
 export type CcyTotal = { currency: string; total: string };
 
