@@ -68,16 +68,18 @@ export default function App() {
         skipped: number;
         errors: number;
         aborted?: boolean;
+        remaining?: number;
       }>("/api/gmail/parse-llm", "POST");
       await loadData();
       if (r) {
-        if (r.aborted || (r.errors > 0 && r.created === 0)) {
+        if (r.aborted) {
           setError(
             `AI parser stopped after ${r.errors} failed call(s). This usually means the OpenAI key has no quota — add billing/credits at platform.openai.com, then try again.`
           );
         } else {
+          const more = r.remaining ? ` ${r.remaining} remaining — click again to continue.` : "";
           setNotice(
-            `AI parse done: ${r.created} new transaction(s), ${r.skipped} not a transaction, ${r.errors} error(s).`
+            `AI parse: ${r.created} new transaction(s), ${r.skipped} not a transaction, ${r.errors} error(s).${more}`
           );
         }
       }

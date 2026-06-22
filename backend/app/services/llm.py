@@ -89,8 +89,13 @@ def _call_anthropic(user_text: str) -> str:
     return "".join(block.text for block in msg.content if block.type == "text")
 
 
-def extract(subject: str | None, redacted_body: str) -> LLMResult | None:
-    """Return a validated LLMResult, or None if the call/parse failed.
+def extract(subject: str | None, redacted_body: str) -> tuple[bool, LLMResult | None]:
+    """Run the LLM extraction.
+
+    Returns (call_ok, result):
+      - (False, None): the API call itself failed (network/quota) — retryable.
+      - (True, None):  the call worked but the response was unusable — terminal.
+      - (True, LLMResult): success.
 
     `redacted_body` MUST already be PII-redacted by the caller.
     """
@@ -106,12 +111,12 @@ def extract(subject: str | None, redacted_body: str) -> LLMResult | None:
             raise RuntimeError(f"Unknown LLM_PROVIDER: {s.llm_provider}")
     except Exception:
         logger.exception("LLM call failed")
-        return None
+        return False, None
 
     try:
         data = json.loads(raw)
-        return LLMResult.model_validate(data)
+        return True, LLMResult.model_validate(data)
     except Exception:
-        # Defensive: malformed/extra/invalid JSON is rejected, not trusted.
+        # Call succeeded but the body is malformed/invalid — never trust it.
         logger.warning("LLM returned invalid JSON / shape; rejected")
-        return None
+        return True, None

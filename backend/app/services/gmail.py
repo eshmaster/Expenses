@@ -46,6 +46,10 @@ logger = logging.getLogger("expenses.gmail")
 # total so a 6-month backfill can span multiple pages.
 GMAIL_PAGE_SIZE = 100
 
+# Max emails the LLM fallback processes per click, so each run stays responsive
+# (the UI reports how many remain and the user can run it again).
+LLM_BATCH_LIMIT = 60
+
 
 def get_connected_account(db: Session) -> OAuthCredential | None:
     return db.execute(
@@ -319,7 +323,7 @@ def parse_unmatched_with_llm(db: Session) -> dict:
     account_names = [rec.email_address] if rec and rec.email_address else []
 
     # Retry previously errored messages too (e.g. a transient/quota failure).
-    to_process = (
+    candidates = (
         db.execute(
             select(EmailMessage).where(
                 EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_LLM_ERROR])
@@ -328,6 +332,10 @@ def parse_unmatched_with_llm(db: Session) -> dict:
         .scalars()
         .all()
     )
+    # Cap each run so a big backlog stays responsive; the UI re-runs for the rest.
+    to_process = candidates[:LLM_BATCH_LIMIT]
+    remaining = max(0, len(candidates) - len(to_process))
+
     parsed = skipped = errors = created = 0
     consecutive_errors = 0
     aborted = False
@@ -343,23 +351,25 @@ def parse_unmatched_with_llm(db: Session) -> dict:
                     em.gmail_message_id,
                     summary.counts,  # counts only, never the values
                 )
-            result = llm.extract(em.subject, redacted)
+            call_ok, result = llm.extract(em.subject, redacted)
         except Exception:
             logger.exception("LLM parse error for %s", em.gmail_message_id)
-            result = None
+            call_ok, result = False, None
 
-        if result is None:
+        if not call_ok:
+            # API call itself failed -> retryable; may be systemic (quota/key),
+            # so it counts toward the early-abort guard.
             em.parse_status = PARSE_LLM_ERROR
             errors += 1
             consecutive_errors += 1
-            # Bail early if the LLM keeps failing (e.g. no quota / bad key) so we
-            # don't burn through hundreds of doomed calls.
             if consecutive_errors >= 5 and created == 0 and parsed == 0:
                 aborted = True
                 break
             continue
-        consecutive_errors = 0
-        if not result.is_transaction or result.amount is None:
+        consecutive_errors = 0  # the call worked
+
+        if result is None or not result.is_transaction or result.amount is None:
+            # Call ok but not a usable transaction -> terminal skip (not retried).
             em.parse_status = PARSE_LLM_SKIPPED
             skipped += 1
             continue
@@ -411,6 +421,7 @@ def parse_unmatched_with_llm(db: Session) -> dict:
         "errors": errors,
         "created": created,
         "aborted": aborted,
+        "remaining": remaining,
     }
 
 
