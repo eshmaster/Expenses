@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.security import crypto
 from app.services import google_oauth
+from app.services.categorize import categorize
 from app.services.parsing import bank_rules
 from app.services.parsing.email_body import extract_plain_text
 from app.services.parsing.merchant import normalize_merchant
@@ -245,6 +246,7 @@ def parse_pending(db: Session) -> dict:
                     source=result.source,
                     confidence=result.confidence,
                     parser=result.parser,
+                    category=categorize(db, merchant, result.direction),
                 )
             )
             created += 1

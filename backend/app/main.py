@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, gmail, health, transactions
+from app.api import auth, categories, dashboard, gmail, health, transactions
 from app.config import get_settings
 from app.db import Base, engine, verify_encryption
 from app.migrations import run_lightweight_migrations
@@ -47,6 +47,8 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(gmail.router)
 app.include_router(transactions.router)
+app.include_router(categories.router)
+app.include_router(dashboard.router)
 
 
 @app.get("/")

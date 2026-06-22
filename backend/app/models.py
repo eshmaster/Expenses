@@ -71,6 +71,21 @@ class EmailMessage(Base):
     )
 
 
+class MerchantCategory(Base):
+    """Learned merchant -> category mapping. Written whenever the user corrects a
+    transaction's category, so future transactions for that merchant auto-apply
+    it (categorization that learns from corrections)."""
+
+    __tablename__ = "merchant_categories"
+
+    # Normalized merchant name is the key.
+    merchant: Mapped[str] = mapped_column(String(256), primary_key=True)
+    category: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 # Where a transaction came from.
 SOURCE_BANK_ALERT = "bank_alert"
 SOURCE_RECEIPT = "receipt"  # LLM-parsed merchant receipt (Phase 5)

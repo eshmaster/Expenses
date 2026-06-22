@@ -1,15 +1,36 @@
-"""Transaction listing endpoint."""
+"""Transaction endpoints: list, manual create, correct/update, delete."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import Transaction
+from app.models import SOURCE_MANUAL, Transaction
+from app.schemas import TransactionCreate, TransactionUpdate
+from app.services.categorize import categorize, learn
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
+
+
+def _serialize(t: Transaction) -> dict:
+    return {
+        "id": t.id,
+        "merchant": t.merchant or t.merchant_raw,
+        "merchant_raw": t.merchant_raw,
+        "amount": str(t.amount),  # string preserves exact decimal precision
+        "currency": t.currency,
+        "direction": t.direction,
+        "date": t.txn_date.isoformat() if t.txn_date else None,
+        "card_last4": t.card_last4,
+        "category": t.category,
+        "source": t.source,
+        "confidence": t.confidence,
+        "parser": t.parser,
+    }
 
 
 @router.get("")
@@ -19,21 +40,77 @@ def list_transactions(db: Session = Depends(get_db)):
         .scalars()
         .all()
     )
-    return [
-        {
-            "id": t.id,
-            "merchant": t.merchant or t.merchant_raw,
-            "merchant_raw": t.merchant_raw,
-            # amount as string to preserve exact decimal precision on the wire.
-            "amount": str(t.amount),
-            "currency": t.currency,
-            "direction": t.direction,
-            "date": t.txn_date.isoformat() if t.txn_date else None,
-            "card_last4": t.card_last4,
-            "category": t.category,
-            "source": t.source,
-            "confidence": t.confidence,
-            "parser": t.parser,
-        }
-        for t in rows
-    ]
+    return [_serialize(t) for t in rows]
+
+
+@router.post("", status_code=201)
+def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)):
+    merchant = payload.merchant.strip()
+    category = payload.category or categorize(db, merchant, payload.direction)
+    txn = Transaction(
+        gmail_message_id=None,  # manual entries aren't tied to an email
+        merchant_raw=merchant,
+        merchant=merchant,
+        amount=payload.amount,
+        currency=payload.currency,
+        direction=payload.direction,
+        txn_date=payload.date or datetime.now(timezone.utc),
+        source=SOURCE_MANUAL,
+        confidence=1.0,  # the user entered it
+        parser="manual",
+        category=category,
+    )
+    # If the user explicitly chose a category, remember it for this merchant.
+    if payload.category:
+        learn(db, merchant, payload.category)
+    db.add(txn)
+    db.commit()
+    db.refresh(txn)
+    return _serialize(txn)
+
+
+@router.patch("/{txn_id}")
+def update_transaction(
+    txn_id: int, payload: TransactionUpdate, db: Session = Depends(get_db)
+):
+    txn = db.get(Transaction, txn_id)
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if payload.merchant is not None:
+        txn.merchant = payload.merchant.strip()
+    if payload.amount is not None:
+        txn.amount = payload.amount
+    if payload.currency is not None:
+        txn.currency = payload.currency
+    if payload.direction is not None:
+        txn.direction = payload.direction
+    if payload.date is not None:
+        txn.txn_date = payload.date
+
+    if payload.category is not None:
+        txn.category = payload.category
+        # Learn from the correction and apply it to this merchant's other rows so
+        # the dashboard reflects the user's intent everywhere immediately.
+        if txn.merchant:
+            learn(db, txn.merchant, payload.category)
+            siblings = (
+                db.execute(select(Transaction).where(Transaction.merchant == txn.merchant))
+                .scalars()
+                .all()
+            )
+            for s in siblings:
+                s.category = payload.category
+
+    db.commit()
+    db.refresh(txn)
+    return _serialize(txn)
+
+
+@router.delete("/{txn_id}", status_code=204)
+def delete_transaction(txn_id: int, db: Session = Depends(get_db)):
+    txn = db.get(Transaction, txn_id)
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    db.delete(txn)
+    db.commit()
