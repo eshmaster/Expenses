@@ -3,7 +3,10 @@ import react from "@vitejs/plugin-react";
 
 // In docker-compose the backend is reachable at host "backend"; allow an
 // override so the same config also works when run outside containers.
-const apiTarget = process.env.VITE_API_PROXY_TARGET ?? "http://backend:8000";
+// Read via globalThis so we don't need @types/node just for this one line.
+const apiTarget =
+  (globalThis as { process?: { env?: Record<string, string> } }).process?.env
+    ?.VITE_API_PROXY_TARGET ?? "http://backend:8000";
 
 export default defineConfig({
   plugins: [react()],
