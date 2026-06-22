@@ -24,7 +24,6 @@ from app.models import (
     PARSE_PARSED,
     PARSE_PENDING,
     PARSE_UNMATCHED,
-    SOURCE_BANK_ALERT,
     EmailMessage,
     OAuthCredential,
     Transaction,
@@ -204,7 +203,7 @@ def parse_pending(db: Session) -> dict:
     for em in pending:
         try:
             body = _fetch_body_text(service, em.gmail_message_id)
-            result = bank_rules.parse_bank_alert(
+            result = bank_rules.parse_transaction_email(
                 em.from_address, em.subject, body, em.internal_date
             )
             # `body` falls out of scope here — never stored, never logged.
@@ -226,17 +225,24 @@ def parse_pending(db: Session) -> dict:
             )
         ).first()
         if not already:
+            # Receipt merchants come straight from the sender map (already
+            # canonical); only normalize the free-text merchants from alerts.
+            merchant = (
+                result.merchant_raw
+                if result.source == "receipt"
+                else normalize_merchant(result.merchant_raw)
+            )
             db.add(
                 Transaction(
                     gmail_message_id=em.gmail_message_id,
                     merchant_raw=result.merchant_raw,
-                    merchant=normalize_merchant(result.merchant_raw),
+                    merchant=merchant,
                     amount=result.amount,
                     currency=result.currency,
                     direction=result.direction,
                     txn_date=result.txn_date,
                     card_last4=result.card_last4,
-                    source=SOURCE_BANK_ALERT,
+                    source=result.source,
                     confidence=result.confidence,
                     parser=result.parser,
                 )
