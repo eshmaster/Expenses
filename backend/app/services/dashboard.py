@@ -60,6 +60,9 @@ def build_summary(db: Session) -> dict:
     other_ccy_count = 0
 
     for t in txns:
+        # Skip suspected duplicates so one purchase isn't counted twice.
+        if t.duplicate_of_id is not None:
+            continue
         dt = _as_utc(t.txn_date) or _as_utc(t.created_at) or now
         mkey = _month_key(dt)
         amount = Decimal(t.amount)

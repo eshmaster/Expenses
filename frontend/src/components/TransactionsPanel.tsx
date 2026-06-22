@@ -78,7 +78,12 @@ export default function TransactionsPanel({
                   <span className="truncate text-sm font-medium text-slate-800">
                     {t.merchant || "(unknown merchant)"}
                   </span>
-                  {t.confidence < 0.7 && (
+                  {t.duplicate_of_id !== null && (
+                    <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700">
+                      duplicate
+                    </span>
+                  )}
+                  {t.needs_review && t.duplicate_of_id === null && (
                     <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
                       review
                     </span>

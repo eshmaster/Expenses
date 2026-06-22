@@ -5,10 +5,24 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_db
 from app.services import gmail as gmail_service
+from app.services import llm
 
 router = APIRouter(prefix="/api/gmail", tags=["gmail"])
+
+
+@router.get("/llm-status")
+def llm_status():
+    """Whether the LLM fallback is usable (provider + API key configured)."""
+    return {"configured": llm.is_configured(), "provider": get_settings().llm_provider}
+
+
+@router.post("/parse-llm")
+def parse_llm(db: Session = Depends(get_db)):
+    """Run the LLM fallback over rule-unmatched messages (PII redacted first)."""
+    return gmail_service.parse_unmatched_with_llm(db)
 
 
 @router.post("/sync")

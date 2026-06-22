@@ -8,12 +8,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_db
 from app.models import SOURCE_MANUAL, Transaction
 from app.schemas import TransactionCreate, TransactionUpdate
 from app.services.categorize import categorize, learn
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
+
+
+def _needs_review(t: Transaction) -> bool:
+    threshold = get_settings().llm_review_threshold
+    return (not t.reviewed) and (t.confidence < threshold or t.duplicate_of_id is not None)
 
 
 def _serialize(t: Transaction) -> dict:
@@ -30,6 +36,9 @@ def _serialize(t: Transaction) -> dict:
         "source": t.source,
         "confidence": t.confidence,
         "parser": t.parser,
+        "duplicate_of_id": t.duplicate_of_id,
+        "reviewed": t.reviewed,
+        "needs_review": _needs_review(t),
     }
 
 
@@ -41,6 +50,17 @@ def list_transactions(db: Session = Depends(get_db)):
         .all()
     )
     return [_serialize(t) for t in rows]
+
+
+@router.get("/review")
+def review_queue(db: Session = Depends(get_db)):
+    """Low-confidence and suspected-duplicate transactions awaiting confirmation."""
+    rows = (
+        db.execute(select(Transaction).order_by(Transaction.txn_date.desc().nullslast()))
+        .scalars()
+        .all()
+    )
+    return [_serialize(t) for t in rows if _needs_review(t)]
 
 
 @router.post("", status_code=201)
@@ -101,6 +121,12 @@ def update_transaction(
             )
             for s in siblings:
                 s.category = payload.category
+
+    # "Keep both": clear the suspected-duplicate link so it counts again.
+    if payload.is_duplicate is False:
+        txn.duplicate_of_id = None
+    if payload.reviewed is not None:
+        txn.reviewed = payload.reviewed
 
     db.commit()
     db.refresh(txn)

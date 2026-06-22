@@ -21,19 +21,24 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import (
     PARSE_ERROR,
+    PARSE_LLM_ERROR,
+    PARSE_LLM_SKIPPED,
     PARSE_PARSED,
     PARSE_PENDING,
     PARSE_UNMATCHED,
+    SOURCE_RECEIPT,
     EmailMessage,
     OAuthCredential,
     Transaction,
 )
 from app.security import crypto
-from app.services import google_oauth
+from app.services import google_oauth, llm
 from app.services.categorize import categorize
 from app.services.parsing import bank_rules
 from app.services.parsing.email_body import extract_plain_text
 from app.services.parsing.merchant import normalize_merchant
+from app.services.parsing.redact import redact
+from app.services.reconcile import flag_if_duplicate
 
 logger = logging.getLogger("expenses.gmail")
 
@@ -260,22 +265,22 @@ def parse_pending(db: Session) -> dict:
                 if result.source == "receipt"
                 else normalize_merchant(result.merchant_raw)
             )
-            db.add(
-                Transaction(
-                    gmail_message_id=em.gmail_message_id,
-                    merchant_raw=result.merchant_raw,
-                    merchant=merchant,
-                    amount=result.amount,
-                    currency=result.currency,
-                    direction=result.direction,
-                    txn_date=result.txn_date,
-                    card_last4=result.card_last4,
-                    source=result.source,
-                    confidence=result.confidence,
-                    parser=result.parser,
-                    category=categorize(db, merchant, result.direction),
-                )
+            txn = Transaction(
+                gmail_message_id=em.gmail_message_id,
+                merchant_raw=result.merchant_raw,
+                merchant=merchant,
+                amount=result.amount,
+                currency=result.currency,
+                direction=result.direction,
+                txn_date=result.txn_date,
+                card_last4=result.card_last4,
+                source=result.source,
+                confidence=result.confidence,
+                parser=result.parser,
+                category=categorize(db, merchant, result.direction),
             )
+            db.add(txn)
+            flag_if_duplicate(db, txn)  # reconcile against existing transactions
             created += 1
         em.parse_status = PARSE_PARSED
         parsed += 1
@@ -292,6 +297,104 @@ def parse_pending(db: Session) -> dict:
         "connected": True,
         "parsed": parsed,
         "unmatched": unmatched,
+        "errors": errors,
+        "created": created,
+    }
+
+
+def parse_unmatched_with_llm(db: Session) -> dict:
+    """Run the LLM fallback over messages the rules left unmatched.
+
+    PII is redacted before the email text ever leaves the machine. Only
+    UNMATCHED messages are processed (cost control); each is then moved to
+    parsed / llm_skipped / llm_error so it isn't re-sent on the next run.
+    """
+    if not llm.is_configured():
+        return {"configured": False, "parsed": 0, "skipped": 0, "errors": 0, "created": 0}
+
+    service, rec = _build_service(db)
+    if service is None:
+        return {"connected": False, "parsed": 0, "skipped": 0, "errors": 0, "created": 0}
+
+    account_names = [rec.email_address] if rec and rec.email_address else []
+
+    unmatched = (
+        db.execute(select(EmailMessage).where(EmailMessage.parse_status == PARSE_UNMATCHED))
+        .scalars()
+        .all()
+    )
+    parsed = skipped = errors = created = 0
+
+    for em in unmatched:
+        try:
+            body = _fetch_body_text(service, em.gmail_message_id)
+            # HARD CONSTRAINT: redact PII before the text reaches the LLM.
+            redacted, summary = redact(body, names=account_names)
+            if summary.total:
+                logger.info(
+                    "Redacted PII before LLM for %s: %s",
+                    em.gmail_message_id,
+                    summary.counts,  # counts only, never the values
+                )
+            result = llm.extract(em.subject, redacted)
+        except Exception:
+            logger.exception("LLM parse error for %s", em.gmail_message_id)
+            em.parse_status = PARSE_LLM_ERROR
+            errors += 1
+            continue
+
+        if result is None:
+            em.parse_status = PARSE_LLM_ERROR
+            errors += 1
+            continue
+        if not result.is_transaction or result.amount is None:
+            em.parse_status = PARSE_LLM_SKIPPED
+            skipped += 1
+            continue
+
+        already = db.execute(
+            select(Transaction.id).where(
+                Transaction.gmail_message_id == em.gmail_message_id
+            )
+        ).first()
+        if not already:
+            merchant = normalize_merchant(result.merchant)
+            txn_dt = (
+                datetime.combine(result.date, datetime.min.time(), tzinfo=timezone.utc)
+                if result.date
+                else em.internal_date
+            )
+            txn = Transaction(
+                gmail_message_id=em.gmail_message_id,
+                merchant_raw=result.merchant,
+                merchant=merchant,
+                amount=result.amount,
+                currency=result.currency,
+                direction=result.direction,
+                txn_date=txn_dt,
+                source=SOURCE_RECEIPT,
+                confidence=result.confidence,
+                parser=f"llm:{get_settings().llm_provider}",
+                category=result.category or categorize(db, merchant, result.direction),
+            )
+            db.add(txn)
+            flag_if_duplicate(db, txn)
+            created += 1
+        em.parse_status = PARSE_PARSED
+        parsed += 1
+
+    db.commit()
+    logger.info(
+        "LLM parse: %d parsed, %d skipped, %d errors, %d created",
+        parsed,
+        skipped,
+        errors,
+        created,
+    )
+    return {
+        "configured": True,
+        "parsed": parsed,
+        "skipped": skipped,
         "errors": errors,
         "created": created,
     }

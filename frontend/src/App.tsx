@@ -1,25 +1,31 @@
 import { useCallback, useEffect, useState } from "react";
 import Dashboard from "./components/Dashboard";
 import GmailCard, { SyncResult } from "./components/GmailCard";
+import ReviewQueue from "./components/ReviewQueue";
 import TransactionsPanel from "./components/TransactionsPanel";
-import { AuthStatus, Health, Summary, Txn, getJSON, sendJSON } from "./lib";
+import { AuthStatus, Health, LlmStatus, Summary, Txn, getJSON, sendJSON } from "./lib";
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [txns, setTxns] = useState<Txn[]>([]);
+  const [review, setReview] = useState<Txn[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [llm, setLlm] = useState<LlmStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [parsingLlm, setParsingLlm] = useState(false);
   const [lastSync, setLastSync] = useState<SyncResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [t, s] = await Promise.all([
+    const [t, r, s] = await Promise.all([
       getJSON<Txn[]>("/api/transactions"),
+      getJSON<Txn[]>("/api/transactions/review"),
       getJSON<Summary>("/api/dashboard/summary"),
     ]);
     setTxns(t);
+    setReview(r);
     setSummary(s);
   }, []);
 
@@ -27,6 +33,7 @@ export default function App() {
     getJSON<Health>("/api/health").then(setHealth).catch((e) => setError(String(e)));
     getJSON<AuthStatus>("/api/auth/status").then(setAuth).catch(() => {});
     getJSON<string[]>("/api/categories").then(setCategories).catch(() => {});
+    getJSON<LlmStatus>("/api/gmail/llm-status").then(setLlm).catch(() => {});
     loadData().catch((e) => setError(String(e)));
 
     const params = new URLSearchParams(window.location.search);
@@ -47,6 +54,19 @@ export default function App() {
       setError(`Sync failed: ${e}`);
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const parseLlm = async () => {
+    setParsingLlm(true);
+    setError(null);
+    try {
+      await sendJSON("/api/gmail/parse-llm", "POST");
+      await loadData();
+    } catch (e) {
+      setError(`AI parse failed: ${e}`);
+    } finally {
+      setParsingLlm(false);
     }
   };
 
@@ -80,11 +100,16 @@ export default function App() {
 
         <Dashboard summary={summary} />
 
+        <ReviewQueue items={review} categories={categories} onMutated={loadData} />
+
         <GmailCard
           auth={auth}
           syncing={syncing}
           lastSync={lastSync}
+          llm={llm}
+          parsingLlm={parsingLlm}
           onSync={sync}
+          onParseLlm={parseLlm}
           onDisconnect={disconnect}
         />
 
