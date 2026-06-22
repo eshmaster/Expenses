@@ -75,6 +75,19 @@ class EmailMessage(Base):
     )
 
 
+class Budget(Base):
+    """A monthly spending limit for a category (base currency)."""
+
+    __tablename__ = "budgets"
+
+    category: Mapped[str] = mapped_column(String(64), primary_key=True)
+    monthly_limit: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3), default="MYR")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class MerchantCategory(Base):
     """Learned merchant -> category mapping. Written whenever the user corrects a
     transaction's category, so future transactions for that merchant auto-apply
