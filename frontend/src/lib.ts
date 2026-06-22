@@ -27,6 +27,39 @@ export type Txn = {
 
 export type LlmStatus = { configured: boolean; provider: string };
 
+export type Anomaly = {
+  transaction_id: number;
+  type: "large_amount" | "new_merchant" | "foreign_currency" | "duplicate";
+  message: string;
+  merchant: string;
+  amount: string;
+  currency: string;
+  date: string | null;
+};
+
+export type BudgetRow = {
+  category: string;
+  limit: string | null;
+  spent: string;
+  currency: string;
+  pct: number | null;
+  status: "none" | "ok" | "near" | "over";
+};
+
+export type Subscription = {
+  merchant: string;
+  currency: string;
+  amount: string;
+  period: string;
+  occurrences: number;
+  avg_interval_days: number;
+  last_date: string;
+  next_estimated: string;
+  monthly_estimate: string;
+};
+
+export type Recurring = { subscriptions: Subscription[]; monthly_total_base: string };
+
 export type CcyTotal = { currency: string; total: string };
 
 export type Summary = {
@@ -48,7 +81,7 @@ export async function getJSON<T>(url: string): Promise<T> {
 
 export async function sendJSON<T>(
   url: string,
-  method: "POST" | "PATCH" | "DELETE",
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
   body?: unknown
 ): Promise<T | null> {
   const r = await fetch(url, {

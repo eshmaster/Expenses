@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
+import Anomalies from "./components/Anomalies";
+import Budgets from "./components/Budgets";
 import Dashboard from "./components/Dashboard";
 import GmailCard, { SyncResult } from "./components/GmailCard";
+import Recurring from "./components/Recurring";
 import ReviewQueue from "./components/ReviewQueue";
 import TransactionsPanel from "./components/TransactionsPanel";
-import { AuthStatus, Health, LlmStatus, Summary, Txn, getJSON, sendJSON } from "./lib";
+import {
+  Anomaly,
+  AuthStatus,
+  BudgetRow,
+  Health,
+  LlmStatus,
+  Recurring as RecurringData,
+  Summary,
+  Txn,
+  getJSON,
+  sendJSON,
+} from "./lib";
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -12,6 +26,9 @@ export default function App() {
   const [review, setReview] = useState<Txn[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
+  const [budgets, setBudgets] = useState<BudgetRow[]>([]);
+  const [recurring, setRecurring] = useState<RecurringData | null>(null);
   const [llm, setLlm] = useState<LlmStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [parsingLlm, setParsingLlm] = useState(false);
@@ -20,14 +37,20 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [t, r, s] = await Promise.all([
+    const [t, r, s, a, b, rec] = await Promise.all([
       getJSON<Txn[]>("/api/transactions"),
       getJSON<Txn[]>("/api/transactions/review"),
       getJSON<Summary>("/api/dashboard/summary"),
+      getJSON<Anomaly[]>("/api/anomalies"),
+      getJSON<BudgetRow[]>("/api/budgets"),
+      getJSON<RecurringData>("/api/recurring"),
     ]);
     setTxns(t);
     setReview(r);
     setSummary(s);
+    setAnomalies(a);
+    setBudgets(b);
+    setRecurring(rec);
   }, []);
 
   useEffect(() => {
@@ -125,7 +148,14 @@ export default function App() {
 
         <Dashboard summary={summary} />
 
+        <Anomalies items={anomalies} onMutated={loadData} />
+
         <ReviewQueue items={review} categories={categories} onMutated={loadData} />
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Budgets rows={budgets} categories={categories} onMutated={loadData} />
+          <Recurring data={recurring} />
+        </div>
 
         <GmailCard
           auth={auth}
