@@ -37,6 +37,10 @@ from app.services.parsing.merchant import normalize_merchant
 
 logger = logging.getLogger("expenses.gmail")
 
+# Gmail's list endpoint caps a page at 500; we page in chunks up to the configured
+# total so a 6-month backfill can span multiple pages.
+GMAIL_PAGE_SIZE = 100
+
 
 def get_connected_account(db: Session) -> OAuthCredential | None:
     return db.execute(
@@ -105,20 +109,43 @@ def disconnect(db: Session) -> bool:
     return True
 
 
-def sync_recent(db: Session) -> dict:
-    """Fetch metadata for the most recent messages; store new ones idempotently."""
+def _list_message_ids(service, query: str | None, max_total: int) -> list[str]:
+    """Page through messages.list (newest first), honoring an optional search
+    query, until we have max_total ids or run out of pages."""
+    ids: list[str] = []
+    page_token: str | None = None
+    while len(ids) < max_total:
+        resp = (
+            service.users()
+            .messages()
+            .list(
+                userId="me",
+                q=query or None,
+                maxResults=min(GMAIL_PAGE_SIZE, max_total - len(ids)),
+                pageToken=page_token,
+            )
+            .execute()
+        )
+        ids.extend(m["id"] for m in resp.get("messages", []))
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+    return ids[:max_total]
+
+
+def sync_recent(db: Session, query: str | None = None) -> dict:
+    """Fetch metadata for matching messages; store new ones idempotently.
+
+    `query` overrides the configured Gmail search (e.g. a UI time range);
+    when None, the configured default (time-bounded) is used.
+    """
     service, rec = _build_service(db)
     if service is None:
         return {"connected": False, "fetched": 0, "new": 0}
 
     settings = get_settings()
-    listing = (
-        service.users()
-        .messages()
-        .list(userId="me", maxResults=settings.gmail_fetch_max)
-        .execute()
-    )
-    ids = [m["id"] for m in listing.get("messages", [])]
+    effective_query = query if query is not None else settings.gmail_fetch_query
+    ids = _list_message_ids(service, effective_query, settings.gmail_fetch_max)
 
     new_count = 0
     for mid in ids:

@@ -1,13 +1,22 @@
+import { useState } from "react";
 import { AuthStatus } from "../lib";
 
 export type SyncResult = {
   connected: boolean;
+  fetched?: number;
   new?: number;
   parsed?: number;
   unmatched?: number;
   errors?: number;
   created?: number;
 };
+
+const RANGES = [
+  { months: 1, label: "Last 1 month" },
+  { months: 3, label: "Last 3 months" },
+  { months: 6, label: "Last 6 months" },
+  { months: 12, label: "Last 12 months" },
+];
 
 export default function GmailCard({
   auth,
@@ -19,9 +28,10 @@ export default function GmailCard({
   auth: AuthStatus | null;
   syncing: boolean;
   lastSync: SyncResult | null;
-  onSync: () => void;
+  onSync: (months: number) => void;
   onDisconnect: () => void;
 }) {
+  const [months, setMonths] = useState(6);
   const connected = auth?.connected;
   return (
     <div className="rounded-card bg-card shadow-card p-6">
@@ -48,8 +58,20 @@ export default function GmailCard({
             </a>
           ) : (
             <>
+              <select
+                value={months}
+                disabled={syncing}
+                onChange={(e) => setMonths(Number(e.target.value))}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm text-slate-600 focus:border-accent focus:outline-none disabled:opacity-60"
+              >
+                {RANGES.map((r) => (
+                  <option key={r.months} value={r.months}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
               <button
-                onClick={onSync}
+                onClick={() => onSync(months)}
                 disabled={syncing}
                 className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-60"
               >
@@ -67,7 +89,7 @@ export default function GmailCard({
       </div>
       {lastSync && (
         <p className="mt-4 text-sm text-slate-600">
-          Last sync: {lastSync.new ?? 0} new emails ·{" "}
+          Last sync: scanned {lastSync.fetched ?? 0} · {lastSync.new ?? 0} new ·{" "}
           <span className="font-medium text-accent-hover">{lastSync.created ?? 0}</span> transactions ·{" "}
           {lastSync.unmatched ?? 0} unmatched
           {lastSync.errors ? ` · ${lastSync.errors} errors` : ""}.
