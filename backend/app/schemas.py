@@ -43,6 +43,11 @@ class TransactionUpdate(BaseModel):
         return v.upper() if v else v
 
 
+class BudgetUpsert(BaseModel):
+    # null/0 deletes the budget for the category.
+    limit: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+
+
 class LLMResult(BaseModel):
     """Validated shape we require back from the LLM. We never trust LLM output
     blind — but we coerce common formatting variations (amount with symbols,
