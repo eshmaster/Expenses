@@ -318,14 +318,21 @@ def parse_unmatched_with_llm(db: Session) -> dict:
 
     account_names = [rec.email_address] if rec and rec.email_address else []
 
-    unmatched = (
-        db.execute(select(EmailMessage).where(EmailMessage.parse_status == PARSE_UNMATCHED))
+    # Retry previously errored messages too (e.g. a transient/quota failure).
+    to_process = (
+        db.execute(
+            select(EmailMessage).where(
+                EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_LLM_ERROR])
+            )
+        )
         .scalars()
         .all()
     )
     parsed = skipped = errors = created = 0
+    consecutive_errors = 0
+    aborted = False
 
-    for em in unmatched:
+    for em in to_process:
         try:
             body = _fetch_body_text(service, em.gmail_message_id)
             # HARD CONSTRAINT: redact PII before the text reaches the LLM.
@@ -339,14 +346,19 @@ def parse_unmatched_with_llm(db: Session) -> dict:
             result = llm.extract(em.subject, redacted)
         except Exception:
             logger.exception("LLM parse error for %s", em.gmail_message_id)
-            em.parse_status = PARSE_LLM_ERROR
-            errors += 1
-            continue
+            result = None
 
         if result is None:
             em.parse_status = PARSE_LLM_ERROR
             errors += 1
+            consecutive_errors += 1
+            # Bail early if the LLM keeps failing (e.g. no quota / bad key) so we
+            # don't burn through hundreds of doomed calls.
+            if consecutive_errors >= 5 and created == 0 and parsed == 0:
+                aborted = True
+                break
             continue
+        consecutive_errors = 0
         if not result.is_transaction or result.amount is None:
             em.parse_status = PARSE_LLM_SKIPPED
             skipped += 1
@@ -385,11 +397,12 @@ def parse_unmatched_with_llm(db: Session) -> dict:
 
     db.commit()
     logger.info(
-        "LLM parse: %d parsed, %d skipped, %d errors, %d created",
+        "LLM parse: %d parsed, %d skipped, %d errors, %d created (aborted=%s)",
         parsed,
         skipped,
         errors,
         created,
+        aborted,
     )
     return {
         "configured": True,
@@ -397,6 +410,7 @@ def parse_unmatched_with_llm(db: Session) -> dict:
         "skipped": skipped,
         "errors": errors,
         "created": created,
+        "aborted": aborted,
     }
 
 

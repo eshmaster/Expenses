@@ -17,6 +17,7 @@ export default function App() {
   const [parsingLlm, setParsingLlm] = useState(false);
   const [lastSync, setLastSync] = useState<SyncResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     const [t, r, s] = await Promise.all([
@@ -60,9 +61,26 @@ export default function App() {
   const parseLlm = async () => {
     setParsingLlm(true);
     setError(null);
+    setNotice(null);
     try {
-      await sendJSON("/api/gmail/parse-llm", "POST");
+      const r = await sendJSON<{
+        created: number;
+        skipped: number;
+        errors: number;
+        aborted?: boolean;
+      }>("/api/gmail/parse-llm", "POST");
       await loadData();
+      if (r) {
+        if (r.aborted || (r.errors > 0 && r.created === 0)) {
+          setError(
+            `AI parser stopped after ${r.errors} failed call(s). This usually means the OpenAI key has no quota — add billing/credits at platform.openai.com, then try again.`
+          );
+        } else {
+          setNotice(
+            `AI parse done: ${r.created} new transaction(s), ${r.skipped} not a transaction, ${r.errors} error(s).`
+          );
+        }
+      }
     } catch (e) {
       setError(`AI parse failed: ${e}`);
     } finally {
@@ -96,6 +114,11 @@ export default function App() {
       <main className="mx-auto w-full max-w-5xl px-6 py-10 space-y-6">
         {error && (
           <div className="rounded-card bg-red-50 px-4 py-3 text-sm text-money-out">{error}</div>
+        )}
+        {notice && (
+          <div className="rounded-card bg-accent-soft px-4 py-3 text-sm text-accent-hover">
+            {notice}
+          </div>
         )}
 
         <Dashboard summary={summary} />
