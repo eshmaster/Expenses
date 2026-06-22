@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -260,6 +260,18 @@ def parse_pending(db: Session) -> dict:
         "errors": errors,
         "created": created,
     }
+
+
+def reset_all_email_parsing(db: Session) -> int:
+    """Rebuild-from-scratch: delete all email-derived transactions and set every
+    message back to pending. Manual entries (no gmail_message_id) are untouched.
+    Used when the parser logic itself improves and we want a clean re-run."""
+    db.execute(delete(Transaction).where(Transaction.gmail_message_id.isnot(None)))
+    rows = db.execute(select(EmailMessage)).scalars().all()
+    for em in rows:
+        em.parse_status = PARSE_PENDING
+    db.commit()
+    return len(rows)
 
 
 def reset_unparsed_to_pending(db: Session) -> int:
