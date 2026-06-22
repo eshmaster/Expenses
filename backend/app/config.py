@@ -40,8 +40,12 @@ class Settings(BaseSettings):
     google_oauth_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
     # Where the callback sends the browser back to after connecting (the SPA).
     frontend_url: str = "http://localhost:5173"
-    # How many recent messages a single "sync" pulls metadata for.
-    gmail_fetch_max: int = 25
+    # Gmail search query applied on every sync. Time-bounded by default so we
+    # don't trawl the whole mailbox, but NOT a sender allowlist (that would
+    # silently miss transactions and starve the Phase 5 LLM of unknown receipts).
+    gmail_fetch_query: str = "newer_than:6m"
+    # Upper bound on messages pulled per sync (across paginated pages).
+    gmail_fetch_max: int = 250
 
     @property
     def cors_origin_list(self) -> list[str]:

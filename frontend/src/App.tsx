@@ -36,11 +36,11 @@ export default function App() {
     }
   }, [loadData]);
 
-  const sync = async () => {
+  const sync = async (months: number) => {
     setSyncing(true);
     setError(null);
     try {
-      const res = await sendJSON<SyncResult>("/api/gmail/sync", "POST");
+      const res = await sendJSON<SyncResult>(`/api/gmail/sync?months=${months}`, "POST");
       setLastSync(res);
       await loadData();
     } catch (e) {

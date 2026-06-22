@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -12,12 +12,17 @@ router = APIRouter(prefix="/api/gmail", tags=["gmail"])
 
 
 @router.post("/sync")
-def sync(db: Session = Depends(get_db)):
-    """Fetch recent message metadata, then rule-parse anything pending.
+def sync(
+    months: int | None = Query(default=None, ge=1, le=60),
+    db: Session = Depends(get_db),
+):
+    """Fetch matching message metadata, then rule-parse anything pending.
 
-    One click = fetch + parse. Both halves are idempotent.
+    One click = fetch + parse. Both halves are idempotent. `months` overrides
+    the time window (newer_than:Nm); omit it to use the configured default.
     """
-    fetch_result = gmail_service.sync_recent(db)
+    query = f"newer_than:{months}m" if months else None
+    fetch_result = gmail_service.sync_recent(db, query=query)
     if not fetch_result.get("connected"):
         return fetch_result
     parse_result = gmail_service.parse_pending(db)
