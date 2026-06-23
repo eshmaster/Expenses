@@ -52,3 +52,7 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE transactions ADD COLUMN reviewed BOOLEAN DEFAULT 0")
                 )
+            if "amount_base" not in cols:
+                conn.execute(
+                    text("ALTER TABLE transactions ADD COLUMN amount_base NUMERIC")
+                )

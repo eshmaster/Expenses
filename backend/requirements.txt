@@ -19,3 +19,6 @@ cryptography>=48
 
 # Phase 5 — LLM fallback parser. OpenAI SDK (provider selected via LLM_PROVIDER).
 openai>=1.50,<2
+
+# Nice-to-have — PDF export (pure-Python, no system libs needed).
+reportlab>=4,<5

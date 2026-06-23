@@ -12,6 +12,7 @@ export type Txn = {
   id: number;
   merchant: string | null;
   amount: string;
+  amount_base: string | null;
   currency: string;
   direction: "debit" | "credit";
   date: string | null;
@@ -70,17 +71,15 @@ export type AuditEntry = {
   detail: string | null;
 };
 
-export type CcyTotal = { currency: string; total: string };
-
 export type Summary = {
   month: string;
   base_currency: string;
-  spend_by_currency: CcyTotal[];
-  income_by_currency: CcyTotal[];
+  spend_base: string;
+  income_base: string;
   by_category: { category: string; total: string }[];
   top_merchants: { merchant: string; total: string }[];
   monthly_trend: { month: string; total: string }[];
-  other_currency_count: number;
+  unconverted_count: number;
 };
 
 export async function getJSON<T>(url: string): Promise<T> {
@@ -113,11 +112,6 @@ export function money(amount: string | number, currency?: string): string {
     maximumFractionDigits: 2,
   });
   return currency ? `${currency} ${n}` : n;
-}
-
-// Total for the base currency out of a per-currency list.
-export function baseTotal(list: CcyTotal[], base: string): string {
-  return list.find((c) => c.currency === base)?.total ?? "0";
 }
 
 // Muted, non-rainbow palette for the category chart (accent green first).

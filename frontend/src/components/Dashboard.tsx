@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { CHART_COLORS, Summary, baseTotal, money } from "../lib";
+import { CHART_COLORS, Summary, money } from "../lib";
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -28,9 +28,8 @@ export default function Dashboard({ summary }: { summary: Summary | null }) {
   }
 
   const base = summary.base_currency;
-  const spend = baseTotal(summary.spend_by_currency, base);
-  const income = baseTotal(summary.income_by_currency, base);
-  const otherSpend = summary.spend_by_currency.filter((c) => c.currency !== base);
+  const spend = summary.spend_base;
+  const income = summary.income_base;
 
   const categoryData = summary.by_category.map((c) => ({
     name: c.category,
@@ -55,12 +54,11 @@ export default function Dashboard({ summary }: { summary: Summary | null }) {
         />
       </div>
 
-      {otherSpend.length > 0 && (
-        <p className="text-xs text-slate-400">
-          Also spent {otherSpend.map((c) => money(c.total, c.currency)).join(", ")} in other
-          currencies — excluded from the breakdowns below until multi-currency conversion (Phase 6).
-        </p>
-      )}
+      <p className="text-xs text-slate-400">
+        Foreign-currency charges are converted to {base} at each transaction's date rate.
+        {summary.unconverted_count > 0 &&
+          ` ${summary.unconverted_count} couldn't be converted and are excluded.`}
+      </p>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Spend by category */}

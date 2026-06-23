@@ -32,7 +32,7 @@ from app.models import (
     Transaction,
 )
 from app.security import crypto
-from app.services import google_oauth, llm
+from app.services import fx, google_oauth, llm
 from app.services.categorize import categorize
 from app.services.parsing import bank_rules
 from app.services.parsing.email_body import extract_plain_text
@@ -282,6 +282,7 @@ def parse_pending(db: Session) -> dict:
                 confidence=result.confidence,
                 parser=result.parser,
                 category=categorize(db, merchant, result.direction),
+                amount_base=fx.to_base(db, result.amount, result.currency, result.txn_date),
             )
             db.add(txn)
             flag_if_duplicate(db, txn)  # reconcile against existing transactions
@@ -398,6 +399,7 @@ def parse_unmatched_with_llm(db: Session) -> dict:
                 confidence=result.confidence,
                 parser=f"llm:{get_settings().llm_provider}",
                 category=result.category or categorize(db, merchant, result.direction),
+                amount_base=fx.to_base(db, result.amount, result.currency, txn_dt),
             )
             db.add(txn)
             flag_if_duplicate(db, txn)

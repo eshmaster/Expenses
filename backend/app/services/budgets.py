@@ -22,15 +22,12 @@ def category_spend_this_month(db: Session) -> dict[str, Decimal]:
     ym = (now.year, now.month)
     out: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
     for t in db.execute(select(Transaction)).scalars():
-        if (
-            t.direction != "debit"
-            or t.currency != BASE_CURRENCY
-            or t.duplicate_of_id is not None
-        ):
+        # MYR-equivalent (amount_base); skip credits, duplicates, unconverted.
+        if t.direction != "debit" or t.duplicate_of_id is not None or t.amount_base is None:
             continue
         dt = as_utc(t.txn_date) or as_utc(t.created_at) or now
         if (dt.year, dt.month) == ym:
-            out[t.category or "Other"] += Decimal(t.amount)
+            out[t.category or "Other"] += Decimal(t.amount_base)
     return out
 
 

@@ -15,9 +15,15 @@ from app.models import (
     Transaction,
 )
 from app.schemas import DataDeleteRequest
-from app.services import audit
+from app.services import audit, fx
 
 router = APIRouter(prefix="/api", tags=["data"])
+
+
+@router.post("/fx/backfill")
+def fx_backfill(db: Session = Depends(get_db)):
+    """Compute the MYR conversion for any transactions missing one."""
+    return fx.backfill_missing(db)
 
 
 @router.get("/audit")

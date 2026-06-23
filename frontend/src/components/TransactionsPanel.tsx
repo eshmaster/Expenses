@@ -45,12 +45,26 @@ export default function TransactionsPanel({
         <h2 className="text-sm font-medium text-slate-500">
           Transactions <span className="text-slate-400">({txns.length})</span>
         </h2>
-        <button
-          onClick={() => setShowForm((s) => !s)}
-          className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
-        >
-          {showForm ? "Cancel" : "+ Add transaction"}
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href="/api/export/transactions.csv"
+            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            CSV
+          </a>
+          <a
+            href="/api/export/summary.pdf"
+            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            PDF
+          </a>
+          <button
+            onClick={() => setShowForm((s) => !s)}
+            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            {showForm ? "Cancel" : "+ Add transaction"}
+          </button>
+        </div>
       </div>
 
       {error && <p className="mt-3 text-sm text-money-out">{error}</p>}
@@ -108,15 +122,22 @@ export default function TransactionsPanel({
                 ))}
               </select>
 
-              <span
-                className={
-                  "w-28 shrink-0 text-right text-sm font-semibold tabular-nums " +
-                  (t.direction === "credit" ? "text-money-in" : "text-money-out")
-                }
-              >
-                {t.direction === "credit" ? "+" : "−"}
-                {money(t.amount, t.currency)}
-              </span>
+              <div className="w-28 shrink-0 text-right">
+                <span
+                  className={
+                    "text-sm font-semibold tabular-nums " +
+                    (t.direction === "credit" ? "text-money-in" : "text-money-out")
+                  }
+                >
+                  {t.direction === "credit" ? "+" : "−"}
+                  {money(t.amount, t.currency)}
+                </span>
+                {t.currency !== "MYR" && t.amount_base && (
+                  <div className="text-[11px] tabular-nums text-slate-400">
+                    ≈ {money(t.amount_base, "MYR")}
+                  </div>
+                )}
+              </div>
 
               <button
                 onClick={() => remove(t)}
