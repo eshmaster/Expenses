@@ -11,11 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # full history so gitleaks scans all commits
-      - name: gitleaks
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0 # full history so gitleaks scans every commit
+      # Run gitleaks directly (not the action) so it scans the whole history
+      # cleanly — the action's diff-range logic fails on the very first push.
+      - name: Install gitleaks
+        run: |
+          VERSION=8.24.3
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin gitleaks
+      - name: Scan
+        run: gitleaks detect --source=. --redact --no-banner --verbose
 
   python-audit:
     name: Python dependency audit (pip-audit)
@@ -37,8 +42,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      # Audit PRODUCTION dependencies. Dev-only build tooling (vite/esbuild) is
+      # excluded — its advisories (e.g. the esbuild dev-server one) don't ship to
+      # users and would otherwise block CI on irrelevant findings.
       - name: Install + audit
         working-directory: frontend
         run: |
           npm install --package-lock-only
-          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=high

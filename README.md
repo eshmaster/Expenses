@@ -1,5 +1,9 @@
 # Expenses
 
+[![CI](https://github.com/eshmaster/Expenses/actions/workflows/ci.yml/badge.svg)](https://github.com/eshmaster/Expenses/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![Stack](https://img.shields.io/badge/stack-FastAPI%20%C2%B7%20React%20%C2%B7%20SQLCipher-16a34a)
+
 A **single-user, self-hosted** web app that connects to your Gmail (read-only), reads card-payment
 receipts and bank transaction alerts, extracts merchant + amount + date + currency, categorizes each
 transaction, and shows dashboards, budgets, and spending anomalies.
