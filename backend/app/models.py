@@ -75,6 +75,17 @@ class EmailMessage(Base):
     )
 
 
+class FxRate(Base):
+    """Cached FX rate: 1 unit of src_currency = rate_to_base units of MYR, on a
+    given date. Avoids re-hitting the rate API for the same date/currency."""
+
+    __tablename__ = "fx_rates"
+
+    as_of: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD
+    src_currency: Mapped[str] = mapped_column(String(3), primary_key=True)
+    rate_to_base: Mapped[Decimal] = mapped_column(Numeric(20, 8))
+
+
 class AuditLog(Base):
     """Append-only record of financial-data actions (no PII, no values).
 
@@ -158,6 +169,10 @@ class Transaction(Base):
     confidence: Mapped[float] = mapped_column(default=1.0)
     # Which rule template / LLM matched, for debugging/audit (no PII).
     parser: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Amount converted to the base currency (MYR) at the transaction-date FX rate.
+    # NULL if currency is unsupported or conversion failed (then excluded from
+    # base-currency totals). For MYR transactions this equals `amount`.
+    amount_base: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     # Suspected duplicate of another transaction (bank alert + receipt for one
     # purchase). Set => excluded from dashboard totals until the user resolves it.
     duplicate_of_id: Mapped[int | None] = mapped_column(

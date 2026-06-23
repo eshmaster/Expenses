@@ -11,6 +11,7 @@ from app.api import (
     categories,
     dashboard,
     data,
+    export,
     gmail,
     health,
     insights,
@@ -102,6 +103,7 @@ app.include_router(categories.router)
 app.include_router(dashboard.router)
 app.include_router(insights.router)
 app.include_router(data.router)
+app.include_router(export.router)
 
 
 @app.get("/")
