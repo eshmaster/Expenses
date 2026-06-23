@@ -5,6 +5,7 @@ import Dashboard from "./components/Dashboard";
 import GmailCard, { SyncResult } from "./components/GmailCard";
 import Recurring from "./components/Recurring";
 import ReviewQueue from "./components/ReviewQueue";
+import SecurityPanel from "./components/SecurityPanel";
 import TransactionsPanel from "./components/TransactionsPanel";
 import {
   Anomaly,
@@ -169,6 +170,13 @@ export default function App() {
         />
 
         <TransactionsPanel txns={txns} categories={categories} onMutated={loadData} />
+
+        <SecurityPanel
+          onWiped={async () => {
+            await getJSON<AuthStatus>("/api/auth/status").then(setAuth);
+            await loadData();
+          }}
+        />
 
         {/* System status footer */}
         <div className="rounded-card bg-card shadow-card p-4">

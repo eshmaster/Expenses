@@ -1,7 +1,8 @@
 # Phase 1 — scaffold + security baseline.
 # Pinned to compatible ranges; prefer stable, well-documented releases.
-fastapi>=0.115,<0.116
-uvicorn[standard]>=0.34,<0.35
+# FastAPI bumped (Phase 7) to pull a starlette without the 2025/2026 advisories.
+fastapi>=0.118
+uvicorn[standard]>=0.34
 SQLAlchemy>=2.0,<2.1
 pydantic-settings>=2.6,<3
 # Whole-database encryption at rest. Bundles the SQLCipher amalgamation and
@@ -13,7 +14,8 @@ google-auth>=2.35,<3
 google-auth-oauthlib>=1.2,<2
 google-api-python-client>=2.149,<3
 # Fernet symmetric encryption for OAuth tokens at rest (token_encryption_key).
-cryptography>=43,<46
+# Pinned to a version clear of the 2026 cryptography advisories (pip-audit/CI).
+cryptography>=48
 
 # Phase 5 — LLM fallback parser. OpenAI SDK (provider selected via LLM_PROVIDER).
 openai>=1.50,<2

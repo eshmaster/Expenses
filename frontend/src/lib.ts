@@ -60,6 +60,16 @@ export type Subscription = {
 
 export type Recurring = { subscriptions: Subscription[]; monthly_total_base: string };
 
+export type AuditEntry = {
+  id: number;
+  ts: string | null;
+  action: string;
+  method: string | null;
+  path: string | null;
+  status_code: number | null;
+  detail: string | null;
+};
+
 export type CcyTotal = { currency: string; total: string };
 
 export type Summary = {
