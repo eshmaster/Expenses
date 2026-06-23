@@ -1,22 +1,33 @@
 """Expenses — FastAPI application entrypoint."""
 
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
     auth,
     categories,
     dashboard,
+    data,
     gmail,
     health,
     insights,
     transactions,
 )
 from app.config import get_settings
-from app.db import Base, engine, verify_encryption
+from app.db import Base, SessionLocal, engine, verify_encryption
 from app.migrations import run_lightweight_migrations
+from app.models import AuditLog
+
+logger = logging.getLogger("expenses.audit")
+
+# Paths that change/expose financial data — audited at the HTTP layer. We log
+# mutations (write actions) and explicit data exports; high-frequency read
+# polling (transaction/dashboard GETs) is intentionally NOT logged to keep the
+# trail meaningful rather than noisy.
+_AUDIT_SKIP_PATHS = {"/api/health", "/api/audit", "/api/auth/status"}
 
 
 @asynccontextmanager
@@ -51,6 +62,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def audit_middleware(request: Request, call_next):
+    response = await call_next(request)
+    try:
+        path = request.url.path
+        method = request.method
+        should_log = (
+            path.startswith("/api")
+            and path not in _AUDIT_SKIP_PATHS
+            and (method in ("POST", "PUT", "PATCH", "DELETE") or path.startswith("/api/export"))
+        )
+        if should_log:
+            db = SessionLocal()
+            try:
+                db.add(
+                    AuditLog(
+                        action=f"{method} {path}",
+                        method=method,
+                        path=path,
+                        status_code=response.status_code,
+                    )
+                )
+                db.commit()
+            finally:
+                db.close()
+    except Exception:
+        # Auditing must never break the actual request.
+        logger.exception("audit middleware failed")
+    return response
+
+
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(gmail.router)
@@ -58,6 +101,7 @@ app.include_router(transactions.router)
 app.include_router(categories.router)
 app.include_router(dashboard.router)
 app.include_router(insights.router)
+app.include_router(data.router)
 
 
 @app.get("/")

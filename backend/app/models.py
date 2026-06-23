@@ -75,6 +75,26 @@ class EmailMessage(Base):
     )
 
 
+class AuditLog(Base):
+    """Append-only record of financial-data actions (no PII, no values).
+
+    Captures the audit trail required by the security spine: when, what action,
+    and what was touched — never the sensitive contents themselves.
+    """
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    method: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    path: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    action: Mapped[str] = mapped_column(String(96))
+    status_code: Mapped[int | None] = mapped_column(nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+
 class Budget(Base):
     """A monthly spending limit for a category (base currency)."""
 

@@ -8,8 +8,10 @@ This is also a **security-portfolio project**: encryption at rest, PII redaction
 read-only OAuth scope, and an audit log are first-class features. The app only *reads and analyzes* —
 it never moves money.
 
-> Build status: **Phase 1 — scaffold + security baseline.** API, React shell, and an encrypted
-> (SQLCipher) database connection. See `CLAUDE.md` for the full spec and phase plan.
+> Build status: **Phases 1–7 complete.** Gmail OAuth + fetch, rule-based + LLM-fallback parsing
+> (PII-redacted), dashboard/charts, learn-from-corrections categorization, anomaly detection, budgets,
+> recurring-subscription detection, audit log, `/data/delete`, and CI. See `CLAUDE.md` for the full
+> spec/phase plan and `THREAT_MODEL.md` for the STRIDE analysis.
 
 ---
 
@@ -75,11 +77,16 @@ and check `DB_ENCRYPTION_KEY`.
 
 ---
 
-## Security notes (see `CLAUDE.md §2, §8` for the full list)
+## Security notes (see `CLAUDE.md §2, §8` and `THREAT_MODEL.md`)
 - Secrets live only in `.env` (gitignored). `.env.example` holds placeholders.
 - The **whole database** is encrypted with SQLCipher; the app refuses to start with an empty key
   rather than silently creating an unencrypted DB (see `backend/app/db.py`).
-- Gmail scope will be **read-only** (`gmail.readonly`) — added in Phase 2.
+- Gmail scope is **read-only** (`gmail.readonly`) and OAuth tokens are Fernet-encrypted at rest.
+- **PII is redacted before any LLM call** (`backend/app/services/parsing/redact.py`); raw email bodies
+  are never stored — parsed at fetch time and discarded.
+- **Audit log** of every mutating action (`GET /api/audit`); **`POST /api/data/delete`** wipes all
+  data (send `{"confirm":"DELETE"}`) — both surfaced in the UI's Security panel.
+- CI (`.github/workflows/ci.yml`) runs **gitleaks** (secret scan), **pip-audit**, and **npm audit**.
 - The encrypted DB file lives in `./data/` (gitignored).
 
 ---
