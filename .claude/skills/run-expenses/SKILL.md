@@ -30,24 +30,23 @@ timeout 170 bash -c 'until docker info >/dev/null 2>&1; do sleep 2; done'
 
 ```bash
 node .claude/skills/run-expenses/driver.mjs up      # build, start, seed (~25s once base images are cached)
-node .claude/skills/run-expenses/driver.mjs smoke   # reseed, then a full UI flow (~15s)
+node .claude/skills/run-expenses/driver.mjs smoke   # reseed, then a full UI flow (~30s)
 ```
 
-`smoke` renders every card, adds a transaction, corrects its category, checks
-the correction is learned, deletes a row, checks the API and both exports, and
-fails on any browser error. It is the only automated test: the repo has no
-test suite.
+`smoke` opens every view, clears a review item, adds a transaction, corrects its
+category, checks the correction is learned, deletes a row, adds a budget, checks
+the phone layout, the API and both exports, and fails on any browser error. It takes ~30s.
 
 For your own flow, pipe commands to `run`:
 
 ```bash
 node .claude/skills/run-expenses/driver.mjs run <<'EOS'
-nav
-click + Set budget
-select css=form select => Travel
-fill css=input[placeholder="Monthly limit (MYR)"] => 400
-click Save
-wait / 400.00
+nav #plan
+click Add budget
+select css=dialog select => Travel
+fill css=dialog input[type="number"] => 400
+click css=dialog button.btn-primary
+wait of MYR 400.00
 ss budget
 errors
 EOS
@@ -59,7 +58,8 @@ Screenshots are full-page PNGs in `<os tmpdir>/expenses-drive/` (override with
 
 | command | what it does |
 |---|---|
-| `nav [path]` | load the page, wait for the dashboard |
+| `nav [#view]` | load a view: `#overview` `#transactions` `#review` `#plan` `#settings` |
+| `viewport W` | set the width, e.g. `390` for a phone |
 | `wait T` / `gone T` | wait up to 15s for T to appear / disappear |
 | `click T` | real mouse click |
 | `fill T => value` | replace an input's text |
@@ -92,16 +92,17 @@ print(parse_transaction_email("no-reply@grab.com", "E-Receipt",
 EOS
 ```
 
-Type-check the frontend:
+Tests (own temporary database, ~3s) and frontend type-check:
 
 ```bash
+docker exec expenses-drive-backend-1 python -m unittest discover -s tests -t .
 docker exec expenses-drive-frontend-1 npx tsc --noEmit
 ```
 
 ## Not covered
 
-Gmail sync and the LLM parser need the user's credentials, so the drive stack
-shows "Connect Gmail". Test their logic through `py` instead.
+Real Gmail and LLM calls need the user's credentials, so the drive stack shows
+"Connect Gmail". `backend/tests/test_pipeline.py` covers that code with fakes.
 
 ## Gotchas
 
@@ -110,10 +111,10 @@ shows "Connect Gmail". Test their logic through `py` instead.
 - **Schema changes need `app/migrations.py`.** `create_all` never alters
   existing tables and the drive DB is always new, so `smoke` can pass while the
   user's existing database breaks.
-- **UPPERCASE labels**: KPI titles are uppercased by CSS, and `wait` matches
-  rendered text (`SPENT THIS MONTH`, not `Spent this month`).
-- **`frontend/Dockerfile` ignores the lockfile**, and its `npm install` once took
-  7 minutes. `compose.yml` here uses `npm ci` instead.
+- **Parser changes need `PARSER_VERSION` bumped** in `parsing/bank_rules.py`, or
+  emails already read keep their old result.
+- **The user's own backend hot-reloads this source too.** If it is running, your
+  edits and migrations hit their real database: `docker compose stop backend`.
 - **Seeding makes one real FX lookup** (USD date rate, frankfurter.app). Offline,
   the dashboard says that charge couldn't be converted; nothing else changes.
 

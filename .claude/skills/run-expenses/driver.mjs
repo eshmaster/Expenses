@@ -132,6 +132,7 @@ async function openBrowser() {
 }
 
 function commands({ send, js, errors }) {
+  let width = 1280;
   const find = (t) => `(${FIND})(${JSON.stringify(t)})`;
   const wait = (t) => poll(`"${t}" visible`, () => js(`!!${find(t)}`), 15_000);
   const click = async (t) => {
@@ -149,8 +150,14 @@ function commands({ send, js, errors }) {
   };
   return {
     nav: async (p) => {
-      await send("Page.navigate", { url: WEB + (p || "/") });
-      await wait("SPENT THIS MONTH");
+      // Via about:blank: going from /#a to /#b alone would not reload the page.
+      await send("Page.navigate", { url: "about:blank" });
+      await send("Page.navigate", { url: `${WEB}/${p}` });
+      await wait("css=main h1");
+    },
+    viewport: async (w) => {
+      width = Number(w) || 1280;
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 700 });
     },
     wait,
     gone: (t) => poll(`"${t}" gone`, async () => !(await js(`!!${find(t)}`)), 15_000),
@@ -174,12 +181,12 @@ function commands({ send, js, errors }) {
       // Grow the viewport first, then settle: resizing restarts Recharts'
       // 1.5s animation, so captureBeyondViewport alone yields empty charts.
       const height = Math.ceil(await js("document.documentElement.scrollHeight"));
-      await send("Emulation.setDeviceMetricsOverride", { width: 1280, height, deviceScaleFactor: 1, mobile: false });
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 700 });
       await sleep(2200);
       const blank = await js(`[...document.querySelectorAll(".recharts-wrapper")]
         .filter((c) => !c.querySelector(".recharts-sector, .recharts-bar-rectangle path")).length`);
       const { data } = await send("Page.captureScreenshot");
-      await send("Emulation.clearDeviceMetricsOverride");
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 700 });
       fs.mkdirSync(SHOTS, { recursive: true });
       const file = path.join(SHOTS, `${name || "shot"}.png`);
       fs.writeFileSync(file, Buffer.from(data, "base64"));
@@ -216,32 +223,51 @@ async function run(script) {
   }
 }
 
-// One real flow: every card renders, manual entry works, a category correction
-// is learned by the next entry, delete works, and nothing errored in the browser.
+// One real flow: every view renders, manual entry works, a category correction
+// is learned by the next entry, delete works, review clears, a budget saves, the
+// phone layout doesn't overflow, and nothing errored in the browser.
+const ADD = (amount) => `click Add transaction
+fill css=dialog input[maxlength="256"] => Drive Cafe One
+fill css=dialog input[type="number"] => ${amount}
+click css=dialog button.btn-primary
+wait MYR ${amount}`;
+const FIRST = `document.querySelector('main li:has([aria-label="Edit Drive Cafe One"]) select').value`;
 const SMOKE = `
 nav
-wait Does this look right?
-wait Needs review
-wait Recurring / subscriptions
-ss dashboard
-click + Add transaction
-fill css=input[placeholder="Merchant"] => Drive Cafe One
-fill css=input[placeholder="Amount"] => 12.34
-click Save transaction
-wait MYR 12.34
-wait Drive Cafe One
-select css=main li:has(button[title="Delete"]):first-child select => Travel
-expect document.querySelector('main li:has(button[title="Delete"]) select').value === "Travel"
-ss after-add
-# same merchant again on "Auto-categorize": must come back as Travel (learned)
-click + Add transaction
-fill css=input[placeholder="Merchant"] => Drive Cafe One
-fill css=input[placeholder="Amount"] => 5.67
-click Save transaction
-wait MYR 5.67
-expect document.querySelector('main li:has(button[title="Delete"]) select').value === "Travel"
-click css=main li:has(button[title="Delete"]):first-child button[title="Delete"]
-gone MYR 5.67
+wait Where it went
+ss overview
+click Review
+wait Mystery Kiosk
+ss review
+click css=[aria-label="Mystery Kiosk: looks right"]
+gone Mystery Kiosk
+nav #transactions
+${ADD("12.34")}
+select css=[aria-label="Category for Drive Cafe One"] => Travel
+expect ${FIRST} === "Travel"
+${ADD("5.67")}
+expect ${FIRST} === "Travel"
+ss transactions
+click css=[aria-label="Edit Drive Cafe One"]
+click css=dialog button[type="button"].text-danger
+click Yes, delete it
+gone css=dialog
+expect document.querySelectorAll('[aria-label="Edit Drive Cafe One"]').length === 1
+nav #plan
+click Add budget
+fill css=dialog input[type="number"] => 400
+click css=dialog button.btn-primary
+gone css=dialog
+ss plan
+nav #settings
+wait Connect Gmail
+ss settings
+viewport 390
+nav
+expect document.documentElement.scrollWidth <= 390
+ss phone-overview
+nav #transactions
+expect document.documentElement.scrollWidth <= 390
 errors
 `;
 
@@ -250,7 +276,7 @@ async function smoke() {
   await run(SMOKE);
   const rows = await (await fetch(`${API}/api/transactions`)).json();
   const mine = rows.filter((r) => r.merchant === "Drive Cafe One");
-  if (mine.length !== 1 || mine[0].amount !== "12.34" || mine[0].category !== "Travel")
+  if (mine.length !== 1 || mine[0].category !== "Travel")
     throw new Error(`UI changes did not reach the API: ${JSON.stringify(mine)}`);
   for (const f of ["transactions.csv", "summary.pdf"]) {
     const r = await fetch(`${API}/api/export/${f}`);

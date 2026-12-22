@@ -3,7 +3,7 @@
 Piped into the drive backend by `driver.mjs seed`; dates are relative to now.
 """
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from decimal import Decimal
 
 # Refuse to run against anything but the throwaway database: this deletes rows.
@@ -12,38 +12,52 @@ assert os.environ.get("DATABASE_PATH", "").endswith("drive.db"), "not the drive 
 from sqlalchemy import delete
 
 from app.db import SessionLocal
-from app.models import Budget, MerchantCategory, Transaction
+from app.main import app  # noqa: F401  (registers every model)
+from app.models import Budget, EmailMessage, MerchantCategory, OAuthCredential, Transaction
 from app.services import fx
+from app.services.categorize import categorize
+from app.services.timeutil import local_now
 
-now = datetime.now(timezone.utc)
+now = local_now()
 db = SessionLocal()
-for model in (Transaction, Budget, MerchantCategory):
+for model in (Transaction, Budget, MerchantCategory, EmailMessage, OAuthCredential):
     db.execute(delete(model))
 
 
-def add(merchant, amount, days, category, currency="MYR", **kw):
+def add(merchant, amount, days, currency="MYR", **kw):
     when = now - timedelta(days=days)
+    direction = kw.get("direction", "debit")
+    category = kw.pop("category", None) or categorize(db, merchant, direction)
     row = Transaction(
         merchant=merchant, merchant_raw=merchant, amount=Decimal(amount),
         currency=currency, txn_date=when, category=category,
         amount_base=fx.to_base(db, Decimal(amount), currency, when),
-        **{"source": "receipt", "parser": "seed", "confidence": 0.95,
-           "direction": "debit", **kw},
+        **{"source": "receipt", "parser": "seed", "confidence": 0.95, "direction": "debit", **kw},
     )
     db.add(row)
     db.flush()
     return row
 
 
-add("Fake Employer", "3000.00", 0, "Income", direction="credit", source="bank_alert")
-for d in (90, 60, 30, 0):
-    add("Netflix", "55.00", d, "Entertainment")  # -> recurring card
-for d, amt in ((40, "12.00"), (35, "15.00"), (20, "11.00"), (0, "95.00")):
-    add("Grab", amt, d, "Transport")  # last one -> large_amount anomaly
-add("Overseas Shop", "10.00", 0, "Shopping", currency="USD")  # live FX lookup
-alert = add("Nando's", "54.30", 0, "Food & Dining", source="bank_alert")
-add("Nando's", "54.30", 0, "Food & Dining", duplicate_of_id=alert.id)
-add("Mystery Kiosk", "7.50", 0, "Other", confidence=0.4)  # -> review queue
-db.add(Budget(category="Transport", monthly_limit=Decimal("50")))
+for d in (0, 31, 61, 92, 122):
+    add("Incoming transfer", "3000.00", d, direction="credit", source="bank_alert", card_last4="1234")
+    add("TIME Internet", "139.00", d + 2, source="bank_alert")
+    add("YouTube", "17.90", d + 1)
+    add("ChatGPT", "99.90", d + 4)
+for i in range(60):
+    add("Grab", ["9.00", "12.00", "15.50", "11.00"][i % 4], i * 2.3)
+    add(["Warung Contoh", "Burger Test", "Kopi Contoh", "Nando's"][i % 4], ["18.50", "38.80", "12.90", "54.30"][i % 4],
+        i * 2.1 + 0.2, category="Food & Dining")
+for i in range(12):
+    add("Jaya Grocer", str(60 + i * 7), i * 11 + 3)
+add("Bakmi Contoh", "83717", 1, currency="IDR", category="Food & Dining")  # live FX lookup
+add("GrabPay top-up", "50.00", 2, source="bank_alert")  # a transfer: not spending
+receipt = add("Mobile Legends: Bang Bang", "24.61", 1)
+add("Google Play", "24.61", 1, source="bank_alert", duplicate_of_id=receipt.id, card_last4="1234")
+add("Mystery Kiosk", "7.50", 0, confidence=0.4, parser="llm:seed")  # unsure
+add("Grab", "95.00", 0)  # far above usual
+db.add(Budget(category="Food & Dining", monthly_limit=Decimal("450")))
+db.add(Budget(category="Transport", monthly_limit=Decimal("150")))
+db.add(Budget(category="Groceries", monthly_limit=Decimal("400")))
 db.commit()
 print("seeded", db.query(Transaction).count(), "transactions")
