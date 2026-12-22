@@ -150,4 +150,10 @@ or PII immediately.
 ## Project notes (decisions made during the build)
 - **Run target: Docker Desktop** (chosen 2026-06-20). All services run in containers; SQLCipher lives in
   the Linux backend container where it's reliable. Backend Python pinned to 3.12 in the image.
-- Local host toolchain: git ✅, Node v22 ✅, Python 3.13 via `py` launcher ✅, Docker — install in progress.
+- **Charts: Recharts** ("bklit" isn't an installable package). Red is for problems only (over budget,
+  errors); ordinary spending is plain ink.
+- **Parsing:** one template per known sender in `parsing/bank_rules.py`; marketing, statements and
+  wallet top-ups are ignored; unknown formats go to the LLM. Bump `PARSER_VERSION` when results change
+  so the next sync repairs older transactions (hand edits are kept).
+- **What counts as spending** is defined once, in `services/ledger.py`.
+- Run and test it with the `run-expenses` skill. Never drive the real stack: it holds real data.

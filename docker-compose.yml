@@ -9,7 +9,7 @@ services:
       - ./backend:/app # bind-mount source for --reload hot reloading
       - ./data:/app/data # encrypted SQLCipher DB lives here (gitignored)
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000" # this computer only: the API has no login
 
   frontend:
     build: ./frontend
@@ -22,4 +22,4 @@ services:
       - ./frontend:/app
       - /app/node_modules # keep the image's node_modules, don't shadow with host
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"

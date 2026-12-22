@@ -38,8 +38,8 @@ only **reads and analyzes** email — it never sends mail or moves money.
 
 ### I — Information disclosure
 - **Risk:** Leaking card numbers, names, addresses, tokens, or raw email to logs or the LLM.
-- **Mitigations:** **PII redaction before any LLM call** (card/phone/email/ID/name masked; only counts logged, never values); **raw email bodies are never stored** — parsed at fetch time and discarded; OAuth tokens and the whole DB encrypted at rest; secrets only in `.env` (git-ignored from commit one); read-only Gmail scope limits blast radius; gitleaks CI guards against committed secrets.
-- **Residual:** Free-text postal addresses are best-effort (regex can't catch all); the LLM provider still receives redacted-but-real merchant/amount/date.
+- **Mitigations:** **PII redaction before any LLM call** (card/phone/email/ID/address/name/link masked, in the subject as well as the body; only counts logged, never values); **raw email bodies are never stored** — parsed at fetch time and discarded; OAuth tokens and the whole DB encrypted at rest; secrets only in `.env` (git-ignored from commit one); read-only Gmail scope limits blast radius; gitleaks CI guards against committed secrets.
+- **Residual:** Names and free-text addresses are best-effort (regex can't catch all; `USER_FULL_NAME` makes the owner's name reliable); the LLM provider still receives redacted-but-real merchant/amount/date.
 
 ### D — Denial of service
 - **Risk:** Exhausting the LLM quota or hanging on a large backlog.
