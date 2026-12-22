@@ -39,6 +39,10 @@ def build_summary(db: Session, month: str | None = None) -> dict:
         (e.amount for e in debits if e.month == prev and (not partial or e.when.day <= now.day)),
         Decimal(0),
     )
+    # Keep the chart still while browsing recent months; only slide it for older ones.
+    window = recent_months(month_key(now), 6)
+    if month not in window:
+        window = recent_months(month, 6)
     spent = [e for e in debits if e.month == month]
     unconverted = [
         t for t in db.execute(select(Transaction).where(Transaction.amount_base.is_(None))).scalars()
@@ -56,6 +60,6 @@ def build_summary(db: Session, month: str | None = None) -> dict:
         "prev_is_partial": partial,
         "by_category": _ranked(spent, "category"),
         "top_merchants": _ranked(spent, "merchant")[:6],
-        "monthly_trend": [{"month": k, "total": str(by_month[k])} for k in recent_months(month, 6)],
+        "monthly_trend": [{"month": k, "total": str(by_month[k])} for k in window],
         "unconverted_count": len(unconverted),
     }

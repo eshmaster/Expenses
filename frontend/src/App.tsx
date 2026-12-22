@@ -13,6 +13,8 @@ export type AppData = {
   budgets: Budget[]; recurring: Recurring; categories: string[];
 };
 export type Job = { kind: "sync" | "ai"; done: number; total: number };
+type Step = { created: number; remaining: number; failed: number; wait?: number; processed?: number; skipped?: number; stopped?: boolean; truncated?: boolean };
+const PER_MINUTE = 90; // Gmail's limit, roughly
 type Notice = { tone: "green" | "red"; text: string };
 
 const VIEWS = [
@@ -35,10 +37,14 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const latest = useRef(0);
+  // Read at call time: a long sync must reload the month on screen now, not the
+  // one that was showing when it started.
+  const shown = useRef(month);
+  shown.current = month;
 
   const load = useCallback(async () => {
     const run = ++latest.current;
-    const q = month ? `?month=${month}` : "";
+    const q = shown.current ? `?month=${shown.current}` : "";
     const [auth, gmail, txns, summary, anomalies, budgets, recurring, categories] = await Promise.all([
       api<Auth>("/api/auth/status"), api<GmailStatus>("/api/gmail/status"), api<Txn[]>("/api/transactions"),
       api<Summary>(`/api/dashboard/summary${q}`), api<Anomaly[]>("/api/anomalies"), api<Budget[]>(`/api/budgets${q}`),
@@ -46,11 +52,11 @@ export default function App() {
     ]);
     // Clicking quickly through months: only the newest answer counts.
     if (run === latest.current) setData({ auth, gmail, txns, summary, anomalies, budgets, recurring, categories });
-  }, [month]);
+  }, []);
 
   const fail = (e: unknown) => setNotice({ tone: "red", text: (e as Error).message });
 
-  useEffect(() => { load().catch(fail); }, [load]);
+  useEffect(() => { load().catch(fail); }, [load, month]);
   useEffect(() => {
     const onHash = () => { setView(viewFromHash()); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", onHash);
@@ -91,7 +97,7 @@ export default function App() {
     let created = 0, done = 0, failed = 0, stopped = false, truncated = false;
     try {
       for (;;) {
-        const r = await api<{ created: number; remaining: number; failed: number; processed?: number; skipped?: number; stopped?: boolean; truncated?: boolean }>(url, "POST");
+        const r = await api<Step>(url, "POST");
         created += r.created;
         failed += r.failed;
         done += r.processed ?? r.created + (r.skipped ?? 0);
@@ -99,6 +105,8 @@ export default function App() {
         truncated ||= !!r.truncated;
         setJob({ kind, done, total: done + r.remaining });
         if (!r.remaining) break;
+        if (r.created) await load();
+        if (r.wait) await new Promise((next) => setTimeout(next, r.wait! * 1000));
       }
       const found = created > 0 ? `${created} new ${created === 1 ? "transaction" : "transactions"} found.` : "You're up to date.";
       setNotice(stopped
@@ -111,7 +119,8 @@ export default function App() {
       setJob(null);
     }
   };
-  const sync = (months: number) => runJob("sync", `/api/gmail/sync?months=${months}`);
+  // Finish a longer sync that was interrupted rather than starting a short one.
+  const sync = (months: number) => { const m = Math.max(months, data?.gmail.sync_left ? data.gmail.sync_months : 0); return runJob("sync", `/api/gmail/sync?months=${m}`); };
 
   const reviewCount = data ? reviewItems(data.txns, data.anomalies).length : 0;
   const canSync = data?.auth.connected && !data.auth.needs_reconnect;
@@ -147,7 +156,7 @@ export default function App() {
         {job && (
           <Banner tone="green">
             {job.kind === "sync" ? "Reading your receipts and bank alerts" : "Checking unfamiliar emails with AI"}
-            {job.total > 0 && <span className="tabular-nums"> · {job.done} of {job.total}</span>}… You can keep using the app.
+            {job.total > 0 && <span className="tabular-nums"> · {job.done} of {job.total}</span>}{job.total - job.done > PER_MINUTE ? `, about ${Math.ceil((job.total - job.done) / PER_MINUTE)} min left (Gmail limits the speed)` : ""}. Totals fill in as it goes; keep this page open.
           </Banner>
         )}
         {data?.auth.needs_reconnect && (
@@ -163,7 +172,12 @@ export default function App() {
           </div>
         )) : (
           <>
-            {data.gmail.outdated > 0 && canSync && !job && (
+            {data.gmail.sync_left > 0 && canSync && !job && (
+              <Banner tone="amber" action={<button className="btn-primary" onClick={() => sync(data.gmail.sync_months)}>Continue</button>}>
+                {data.gmail.sync_left} emails are still unread, so earlier months are incomplete.
+              </Banner>
+            )}
+            {data.gmail.outdated > 0 && !data.gmail.sync_left && canSync && !job && (
               <Banner tone="amber" action={<button className="btn-primary" onClick={() => sync(6)}>Update</button>}>
                 Receipt reading has improved. Update to correct earlier transactions; your own edits are kept.
               </Banner>

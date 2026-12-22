@@ -16,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Integer,
     LargeBinary,
     Numeric,
     String,
@@ -51,6 +52,9 @@ class OAuthCredential(Base):
     encrypted_token: Mapped[bytes] = mapped_column(LargeBinary)
     # Google rejected the token (expired/revoked); the user must sign in again.
     needs_reconnect: Mapped[bool] = mapped_column(Boolean, default=False)
+    # An unfinished sync: emails still to read, and how many months it covers.
+    sync_left: Mapped[int] = mapped_column(Integer, default=0)
+    sync_months: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -9,6 +9,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from sqlalchemy import delete, select
 
 from app.db import SessionLocal
@@ -19,7 +20,7 @@ from app.models import (
 from app.schemas import LLMResult
 from app.security import crypto
 from app.services import fx, gmail, llm
-from app.services.timeutil import local_now
+from app.services.timeutil import local_now, month_key, recent_months
 
 RATES = {"MYR": Decimal(1), "USD": Decimal(4), "IDR": Decimal("0.00025")}
 GRAB = "Grab <no-reply@grab.com>"
@@ -45,7 +46,9 @@ class Pipeline(unittest.TestCase):
                 db.execute(delete(model))
             db.commit()
         self.inbox = {}
-        account = mock.Mock(email_address="jane.doe@mail.com")
+        gmail.quota.reset()
+        gmail._listings.clear()
+        account = self.account = mock.Mock(email_address="jane.doe@mail.com", sync_left=0, sync_months=0)
         for target, name, fake in (
             (gmail, "_open", lambda db: (None, account)),
             (gmail, "_list_ids", lambda service, q: list(self.inbox)),
@@ -124,6 +127,51 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.sync()["remaining"], 5)
         self.assertEqual(self.sync()["remaining"], 0)
         self.assertEqual(len(self.txns()), gmail.SYNC_STEP + 5)
+
+    def test_google_rate_limit_pauses_instead_of_failing(self):
+        busy = HttpError(mock.Mock(status=403, reason="x"), b'{"reason": "rateLimitExceeded"}')
+        self.mail("a", GRAB, "Your Grab E-Receipt", RIDE.format("9.00"))
+        self.mail("b", GRAB, "Your Grab E-Receipt", RIDE.format("8.00"))
+        good, self.inbox["b"] = self.inbox["b"], busy
+        r = self.sync()
+        self.assertEqual((r["processed"], r["failed"], r["remaining"], r["wait"]), (1, 0, 1, 30))
+        self.assertEqual(self.account.sync_left, 1)
+        self.inbox["b"] = good
+        r = self.sync()  # too early: nothing is read, nothing is lost
+        self.assertEqual((r["processed"], r["remaining"], r["wait"] > 0), (0, 1, True))
+        gmail.quota.reset()
+        self.assertEqual((self.sync()["remaining"], self.account.sync_left, len(self.txns())), (0, 0, 2))
+
+        with mock.patch.object(gmail, "_list_ids", side_effect=busy):
+            self.assertEqual(self.sync()["wait"], 30)
+        with mock.patch.object(gmail, "_list_ids", side_effect=HttpError(mock.Mock(status=500, reason="x"), b"")):
+            r = self.client.post("/api/gmail/sync")
+        self.assertEqual((r.status_code, "Gmail" in r.json()["detail"]), (502, True))
+
+    def test_quota_never_exceeds_the_minute_limit(self):
+        clock, sent = [0.0], []
+        q = gmail._Quota()
+        with mock.patch.object(gmail.time, "monotonic", lambda: clock[0]):
+            for _ in range(40):
+                while wait := q.wait_for(1500):
+                    clock[0] += wait
+                sent.append(clock[0])
+                clock[0] += 2
+        for t in sent:
+            self.assertLessEqual(1500 * sum(t - 60 < s <= t for s in sent), 6000)
+        self.assertLess(sent[-1], 40 / 3 * 60 + 60)  # and no slower than it must be
+
+    def test_short_sync_keeps_a_longer_unfinished_one(self):
+        self.account.sync_left, self.account.sync_months = 500, 6
+        self.client.post("/api/gmail/sync?months=1")
+        self.assertEqual((self.account.sync_left, self.account.sync_months), (500, 6))
+
+    def test_chart_window_stays_put_for_recent_months(self):
+        now = month_key(local_now())
+        months = recent_months(now, 8)
+        trend = lambda m: [x["month"] for x in self.summary(month=m)["monthly_trend"]]
+        self.assertEqual(trend(months[-2]), months[2:])
+        self.assertEqual(trend(months[0]), recent_months(months[0], 6))
 
     def test_new_parser_version_repairs_old_mistakes_but_not_user_edits(self):
         self.mail("promo", "foodpanda <contact@info.foodpanda.my>", "20% off!", "Total RM1.75")

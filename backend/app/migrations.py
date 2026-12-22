@@ -62,6 +62,8 @@ def run_lightweight_migrations() -> None:
         ("email_messages", "parser_version", "INTEGER DEFAULT 0"),
         ("transactions", "user_edited", "BOOLEAN DEFAULT 0"),
         ("oauth_credentials", "needs_reconnect", "BOOLEAN DEFAULT 0"),
+        ("oauth_credentials", "sync_left", "INTEGER DEFAULT 0"),
+        ("oauth_credentials", "sync_months", "INTEGER DEFAULT 0"),
     ]
     for table, column, definition in added:
         if table in tables and column not in {c["name"] for c in inspector.get_columns(table)}:

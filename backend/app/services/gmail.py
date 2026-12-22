@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import time
+from collections import deque
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -53,8 +56,15 @@ from app.services.timeutil import to_local
 
 logger = logging.getLogger("expenses.gmail")
 
-SYNC_STEP = 100  # emails read per request
-READ_BATCH = 25  # emails per Gmail batch call (stays under its rate limit)
+SYNC_STEP = 25  # emails read per request
+READ_BATCH = 25  # emails per Gmail batch call
+LISTING_TTL = 900  # seconds one search result is reused across steps
+
+# Gmail allows 6,000 units per user per minute and a full message costs 60, so
+# about 100 emails a minute. Stay a little under: rejected calls count as well.
+# https://developers.google.com/workspace/gmail/api/reference/quota
+UNITS_PER_MINUTE = 5400
+UNITS_PER_READ = 60
 MAX_LISTED = 5000
 LLM_STEP = 15
 LLM_MAX_CHARS = 6000  # receipts put the total near the top; the rest is footer
@@ -66,6 +76,48 @@ _MONEY_WORDS = (
     "receipt resit invoice payment paid purchase transaction order refund charged "
     "debited subscription transaksi pembayaran bayar pesanan struk tagihan total"
 )
+
+
+class _Quota:
+    """Sliding one-minute budget of Gmail quota units (in memory, one process)."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._used: deque[tuple[float, int]] = deque()
+        self._blocked_until = 0.0
+
+    def wait_for(self, units: int) -> int:
+        """0 and book the units if they fit now, else seconds until they will."""
+        now = time.monotonic()
+        while self._used and now - self._used[0][0] >= 60:
+            self._used.popleft()
+        free_at = max(now, self._blocked_until)
+        spare = UNITS_PER_MINUTE - sum(u for _, u in self._used)
+        for when, used in self._used:
+            if spare >= units:
+                break
+            spare += used
+            free_at = max(free_at, when + 60)
+        if free_at > now:
+            return math.ceil(free_at - now)
+        self._used.append((now, units))
+        return 0
+
+    def block(self) -> int:
+        """Google said no (something else may share the quota): back off."""
+        self._blocked_until = time.monotonic() + 30
+        return 30
+
+
+quota = _Quota()
+_listings: dict[int, tuple[float, list[str]]] = {}  # months -> (when, message ids)
+
+
+def _rate_limited(exc: object) -> bool:
+    return isinstance(exc, HttpError) and (
+        exc.resp.status == 429 or (exc.resp.status == 403 and b"ateLimitExceeded" in exc.content))
 
 
 class GmailAuthError(Exception):
@@ -126,6 +178,7 @@ def disconnect(db: Session) -> bool:
         return False
     db.delete(rec)
     db.commit()
+    _listings.clear()
     return True
 
 
@@ -221,23 +274,43 @@ def _apply_rules(db: Session, em: EmailMessage, msg: dict) -> None:
     em.parse_status = PARSE_IGNORED if result == IGNORE else PARSE_UNMATCHED
 
 
-def sync_step(db: Session, months: int) -> dict:
-    """Read the next batch of emails. Call until `remaining` is 0."""
-    service, _ = _open(db)
-    # "{a b c}" is Gmail's OR
-    listed = _list_ids(service, f"newer_than:{months}m {{{_MONEY_WORDS}}}")
-    known = {em.gmail_message_id: em for em in db.execute(select(EmailMessage)).scalars()}
-    redo = [
-        mid for mid, em in known.items()
-        if em.parse_status != PARSE_DELETED
-        and (em.parse_status in (PARSE_PENDING, PARSE_ERROR) or em.parser_version != PARSER_VERSION)
-    ]
-    work = [mid for mid in listed if mid not in known] + redo
-    step = work[:SYNC_STEP]
-    before = db.scalar(select(func.count(Transaction.id)))
-    failed = 0
+def _waiting(remaining: int, wait: int, db: Session) -> dict:
+    return {"processed": 0, "failed": 0, "created": 0, "remaining": remaining, "wait": wait,
+            "for_ai": count_for_llm(db), "truncated": False}
 
+
+def sync_step(db: Session, months: int) -> dict:
+    """Read the next batch of emails. Call until `remaining` is 0, pausing for
+    `wait` seconds whenever it is set (Google's per-minute limit)."""
+    service, rec = _open(db)
+    if months not in _listings or time.monotonic() - _listings[months][0] > LISTING_TTL:
+        try:
+            # "{a b c}" is Gmail's OR
+            ids = _list_ids(service, f"newer_than:{months}m {{{_MONEY_WORDS}}}")
+        except HttpError as exc:
+            if not _rate_limited(exc):
+                raise
+            return _waiting(rec.sync_left or 1, quota.block(), db)
+        _listings[months] = (time.monotonic(), ids)
+    listed = _listings[months][1]
+
+    known = {em.gmail_message_id: em for em in db.execute(select(EmailMessage)).scalars()}
+    redo = [mid for mid, em in known.items()
+            if em.parse_status != PARSE_DELETED and em.parser_version != PARSER_VERSION]
+    # Last, so an email that keeps failing can't hold up the others.
+    retry = [mid for mid, em in known.items()
+             if em.parse_status in (PARSE_PENDING, PARSE_ERROR) and em.parser_version == PARSER_VERSION]
+    work = [mid for mid in listed if mid not in known] + redo + retry
+    step = work[:SYNC_STEP]
+    if step and (wait := quota.wait_for(len(step) * UNITS_PER_READ)):
+        return _waiting(len(work), wait, db)
+
+    before = db.scalar(select(func.count(Transaction.id)))
+    failed = postponed = 0
     for mid, msg in _read(service, step).items():
+        if _rate_limited(msg):
+            postponed += 1  # untouched, so the next step picks it up again
+            continue
         em = known.get(mid)
         if em is None:
             em = EmailMessage(gmail_message_id=mid, parse_status=PARSE_PENDING)
@@ -249,6 +322,8 @@ def sync_step(db: Session, months: int) -> dict:
             if not gone:
                 em.parse_status = PARSE_ERROR
                 failed += 1
+            elif em.parse_status in (PARSE_PENDING, PARSE_ERROR):
+                em.parse_status = PARSE_IGNORED
             continue
         try:
             with db.begin_nested():
@@ -258,13 +333,22 @@ def sync_step(db: Session, months: int) -> dict:
             logger.exception("Parse error for message %s", mid)  # id only, never content
             em.parse_status = PARSE_ERROR
             failed += 1
+
+    processed = len(step) - postponed
+    # A step that only failed must not loop forever.
+    remaining = 0 if step and failed == len(step) else len(work) - processed
+    # Remember an unfinished sync, so the UI can say which totals are partial.
+    # A shorter sync in between doesn't clear a longer unfinished one.
+    if not rec.sync_left or months >= rec.sync_months:
+        rec.sync_left, rec.sync_months = remaining, months
+    if not remaining:
+        _listings.pop(months, None)
     db.commit()
     fx.backfill_missing(db)
     reconcile(db)
     return {
-        "processed": len(step), "failed": failed,
-        # A step that only failed must not loop forever.
-        "remaining": len(work) - len(step) if failed < len(step) or not step else 0,
+        "processed": processed, "failed": failed, "remaining": remaining,
+        "wait": quota.block() if postponed else 0,
         "created": db.scalar(select(func.count(Transaction.id))) - before,
         "for_ai": count_for_llm(db),
         "truncated": len(listed) >= MAX_LISTED,
@@ -290,10 +374,16 @@ def llm_step(db: Session) -> dict:
         .order_by(EmailMessage.parse_status.desc(), EmailMessage.internal_date.desc())
     ).scalars().all()
     by_id = {em.gmail_message_id: em for em in queue[:LLM_STEP]}
-    created = skipped = failed = 0
+    created = skipped = failed = postponed = 0
+    if by_id and (wait := quota.wait_for(len(by_id) * UNITS_PER_READ)):
+        return {"created": 0, "skipped": 0, "failed": 0, "stopped": False,
+                "remaining": len(queue), "wait": wait}
 
     for mid, msg in _read(service, list(by_id)).items():
         em = by_id[mid]
+        if _rate_limited(msg):
+            postponed += 1
+            continue
         if isinstance(msg, Exception):
             em.parse_status = PARSE_LLM_ERROR
             failed += 1
@@ -330,7 +420,7 @@ def llm_step(db: Session) -> dict:
     reconcile(db)
     stopped = failed > 0 and not created and not skipped
     return {"created": created, "skipped": skipped, "failed": failed, "stopped": stopped,
-            "remaining": 0 if stopped else count_for_llm(db)}
+            "remaining": 0 if stopped else count_for_llm(db), "wait": quota.block() if postponed else 0}
 
 
 def last_synced(db: Session) -> datetime | None:

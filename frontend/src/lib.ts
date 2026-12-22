@@ -7,6 +7,8 @@ export type GmailStatus = {
   ai_provider: string;
   for_ai: number;
   outdated: number;
+  sync_left: number;
+  sync_months: number;
   last_new_email: string | null;
 };
 

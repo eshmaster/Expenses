@@ -1,6 +1,6 @@
 import { Bar as ChartBar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { AppData } from "../App";
-import { ICON, fmtMon, fmtMonth, money } from "../lib";
+import { ICON, fmtMon, fmtMonth, money, shiftMonth } from "../lib";
 import { Amount, Bar, Card, CategoryIcon, describe, Empty, PageTitle, Pill } from "./ui";
 import MonthPicker from "./MonthPicker";
 
@@ -12,7 +12,7 @@ export default function Overview({ data, setMonth, go }: {
   const spend = Number(s.spend_base);
   const income = Number(s.income_base);
   const prev = Number(s.prev_spend_base);
-  const prevName = fmtMon(s.monthly_trend.at(-2)!.month);
+  const prevName = fmtMon(shiftMonth(s.month, -1));
   const diff = spend - prev;
   const recent = txns.filter((t) => t.date?.startsWith(s.month) && !t.duplicate_of_id).slice(0, 6);
   const topCategory = Number(s.by_category[0]?.total ?? 1);
@@ -41,15 +41,15 @@ export default function Overview({ data, setMonth, go }: {
               </dd>
             </div>
             <div>
-              <dt className="text-slate-600">{income >= spend ? "Left over" : "Overspent by"}</dt>
+              <dt className="text-slate-600">{!income || income >= spend ? "Left over" : "Overspent by"}</dt>
               <dd className={`mt-0.5 text-lg font-semibold tabular-nums ${income && income < spend ? "text-danger" : ""}`}>
-                {money(income - spend, base)}
+                {income ? money(income - spend, base) : "—"}
               </dd>
             </div>
           </dl>
         </Card>
 
-        <Card title="Last 6 months" className="lg:col-span-3">
+        <Card title={s.monthly_trend.at(-1)?.month === s.current_month ? "Last 6 months" : "6 months"} className="lg:col-span-3">
           <div role="img" aria-label={s.monthly_trend.map((m) => `${fmtMonth(m.month)}: ${money(m.total, base)}`).join(", ")}>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={s.monthly_trend.map((m) => ({ ...m, total: Number(m.total) }))} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}
