@@ -2,19 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  font-family: "Inter", system-ui, sans-serif;
+@layer base {
+  body {
+    @apply bg-canvas font-sans text-slate-900 antialiased;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent ring-offset-2;
+  }
 }
 
-body {
-  margin: 0;
-  background-color: theme("colors.canvas");
-  color: #0f172a;
-  -webkit-font-smoothing: antialiased;
+@layer components {
+  .card {
+    @apply rounded-card border border-slate-200/80 bg-white shadow-card;
+  }
+  .btn {
+    @apply inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-white hover:bg-accent-hover;
+  }
+  .btn-quiet {
+    @apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-50;
+  }
+  .btn-danger {
+    @apply btn bg-danger text-white hover:bg-red-800;
+  }
+  .field {
+    @apply min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-500;
+  }
+  .link {
+    @apply rounded text-sm font-medium text-accent hover:underline;
+  }
 }
 
-/* Tabular (monospaced) figures so columns of amounts align. */
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum";
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

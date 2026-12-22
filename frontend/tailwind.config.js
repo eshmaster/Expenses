@@ -3,32 +3,17 @@ export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
-      fontFamily: {
-        // Inter everywhere; tabular numerals applied via the `.tabular-nums`
-        // utility (defined in index.css) for aligned money columns.
-        sans: ["Inter", "system-ui", "sans-serif"],
-      },
+      fontFamily: { sans: ["Inter", "system-ui", "sans-serif"] },
       colors: {
-        // Light "fintech" palette. Single green accent (Wise-style); red/green
-        // reserved strictly for money direction.
-        canvas: "#f6f8fa", // very-light-grey app background
-        card: "#ffffff",
-        accent: {
-          DEFAULT: "#16a34a",
-          hover: "#15803d",
-          soft: "#dcfce7",
-        },
-        money: {
-          out: "#dc2626", // outgoing
-          in: "#16a34a", // incoming
-        },
+        canvas: "#f6f8f7",
+        // One accent: actions, and money coming in. 5:1 on white (WCAG AA).
+        accent: { DEFAULT: "#15803d", hover: "#166534", soft: "#dcfce7" },
+        // Only for real problems: over budget, errors, deleting. Ordinary
+        // spending is plain ink, otherwise every row looks like an alarm.
+        danger: { DEFAULT: "#b91c1c", soft: "#fef2f2" },
       },
-      borderRadius: {
-        card: "14px",
-      },
-      boxShadow: {
-        card: "0 1px 3px rgba(16,24,40,0.06), 0 1px 2px rgba(16,24,40,0.04)",
-      },
+      borderRadius: { card: "16px" },
+      boxShadow: { card: "0 1px 2px rgba(15,23,42,0.05)" },
     },
   },
   plugins: [],

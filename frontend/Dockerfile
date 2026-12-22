@@ -3,9 +3,9 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-COPY package.json ./
-# No lockfile committed yet; npm install resolves and creates one in the image.
-RUN npm install
+COPY package.json package-lock.json ./
+# Exact versions from the lockfile: reproducible, and far quicker than resolving.
+RUN npm ci --no-audit --no-fund
 
 COPY . .
 
