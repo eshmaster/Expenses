@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
@@ -50,7 +52,7 @@ def google_callback(
 ):
     settings = get_settings()
     if error:
-        return RedirectResponse(f"{settings.frontend_url}/?gmail_error={error}")
+        return RedirectResponse(f"{settings.frontend_url}/?gmail_error={quote(error[:80])}")
     if not state or state not in _pending_states:
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
     code_verifier = _pending_states.pop(state)
@@ -71,6 +73,7 @@ def auth_status(db: Session = Depends(get_db)):
         return {"connected": False}
     return {
         "connected": True,
+        "needs_reconnect": bool(account.needs_reconnect),
         "email": account.email_address,
         "scopes": account.scopes,
     }

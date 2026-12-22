@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.request
 from datetime import date as date_type
 from datetime import datetime
@@ -25,18 +26,21 @@ logger = logging.getLogger("expenses.fx")
 
 BASE_CURRENCY = "MYR"
 _API = "https://api.frankfurter.app"
-_TIMEOUT = 10
+_TIMEOUT = 5
+_retry_after = 0.0
 
 
 def _fetch(endpoint: str, src: str) -> Decimal | None:
-    url = f"{_API}/{endpoint}?from={src}&to={BASE_CURRENCY}"
+    # Ask for MYR -> src and invert: small currencies are rounded to a couple of
+    # significant digits the other way round (IDR -> MYR is ~0.0002).
+    url = f"{_API}/{endpoint}?from={BASE_CURRENCY}&to={src}"
     # A User-Agent is required — the provider (behind Cloudflare) 403s the
     # default urllib agent.
     req = urllib.request.Request(url, headers={"User-Agent": "Expenses/1.0"})
     with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:  # noqa: S310 (fixed host)
         data = json.loads(resp.read().decode("utf-8"))
-    rate = data.get("rates", {}).get(BASE_CURRENCY)
-    return Decimal(str(rate)) if rate is not None else None
+    rate = data.get("rates", {}).get(src)
+    return (1 / Decimal(str(rate))).quantize(Decimal("1e-8")) if rate else None
 
 
 def _fetch_rate(as_of: str, src: str) -> Decimal | None:
@@ -62,11 +66,17 @@ def get_rate(db: Session, as_of: str, src: str) -> Decimal | None:
     cached = db.get(FxRate, (as_of, src))
     if cached:
         return cached.rate_to_base
+    # After a failure, stop trying for a minute: a sync converting hundreds of
+    # rows while offline would otherwise wait for a timeout on each one.
+    global _retry_after
+    if time.monotonic() < _retry_after:
+        return None
     rate = _fetch_rate(as_of, src)
     if rate is None:
+        _retry_after = time.monotonic() + 60
         return None
     db.add(FxRate(as_of=as_of, src_currency=src, rate_to_base=rate))
-    db.commit()
+    db.flush()  # the caller owns the transaction
     return rate
 
 

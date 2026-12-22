@@ -1,109 +1,61 @@
-"""Dashboard aggregations.
-
-Computed in Python (single-user, modest data volume) to stay portable and avoid
-SQLite/SQLCipher date-function quirks. Money math uses Decimal.
-
-Multi-currency: all amounts are reported in the BASE currency (MYR) using each
-transaction's `amount_base` (converted at its transaction-date FX rate). A
-transaction with no conversion (amount_base is NULL) is excluded and counted in
-`unconverted_count`.
-"""
+"""Dashboard aggregations for one month, in the base currency."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Transaction
-
-BASE_CURRENCY = "MYR"
-
-
-def _as_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+from app.services.ledger import BASE_CURRENCY, Entry, entries
+from app.services.timeutil import as_utc, local_now, month_key, recent_months
 
 
-def _month_key(dt: datetime) -> str:
-    return f"{dt.year:04d}-{dt.month:02d}"
+def _ranked(rows: list[Entry], key: str) -> list[dict]:
+    totals: dict[str, Decimal] = defaultdict(Decimal)
+    counts: dict[str, int] = defaultdict(int)
+    for e in rows:
+        totals[getattr(e, key)] += e.amount
+        counts[getattr(e, key)] += 1
+    ordered = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+    return [{key: k, "total": str(v), "count": counts[k]} for k, v in ordered]
 
 
-def _recent_month_keys(now: datetime, count: int) -> list[str]:
-    keys: list[str] = []
-    y, m = now.year, now.month
-    for _ in range(count):
-        keys.append(f"{y:04d}-{m:02d}")
-        m -= 1
-        if m == 0:
-            m = 12
-            y -= 1
-    return list(reversed(keys))
+def build_summary(db: Session, month: str | None = None) -> dict:
+    now = local_now()
+    month = month or month_key(now)
+    debits, credits = entries(db, "debit"), entries(db, "credit")
 
+    by_month: dict[str, Decimal] = defaultdict(Decimal)
+    for e in debits:
+        by_month[e.month] += e.amount
 
-def build_summary(db: Session) -> dict:
-    now = datetime.now(timezone.utc)
-    this_month = _month_key(now)
-    trend_keys = _recent_month_keys(now, 6)
-
-    txns = db.execute(select(Transaction)).scalars().all()
-
-    spend_base = Decimal("0")
-    income_base = Decimal("0")
-    by_category: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    by_merchant: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    trend: dict[str, Decimal] = {k: Decimal("0") for k in trend_keys}
-    unconverted_count = 0
-
-    for t in txns:
-        # Skip suspected duplicates so one purchase isn't counted twice.
-        if t.duplicate_of_id is not None:
-            continue
-        dt = _as_utc(t.txn_date) or _as_utc(t.created_at) or now
-        mkey = _month_key(dt)
-
-        # Everything is reported in MYR via amount_base; skip if not converted.
-        if t.amount_base is None:
-            if mkey == this_month and t.direction == "debit":
-                unconverted_count += 1
-            continue
-        amount = Decimal(t.amount_base)
-
-        if t.direction == "credit":
-            if mkey == this_month:
-                income_base += amount
-            continue
-
-        # debit
-        if mkey == this_month:
-            spend_base += amount
-            by_category[t.category or "Other"] += amount
-            by_merchant[t.merchant or t.merchant_raw or "(unknown)"] += amount
-        if mkey in trend:
-            trend[mkey] += amount
-
-    by_category_list = sorted(
-        ({"category": k, "total": str(v)} for k, v in by_category.items()),
-        key=lambda x: Decimal(x["total"]),
-        reverse=True,
+    # Compare like with like: for the current month, only the same days so far.
+    prev = recent_months(month, 2)[0]
+    partial = month == month_key(now)
+    prev_spend = sum(
+        (e.amount for e in debits if e.month == prev and (not partial or e.when.day <= now.day)),
+        Decimal(0),
     )
-    top_merchants = sorted(
-        ({"merchant": k, "total": str(v)} for k, v in by_merchant.items()),
-        key=lambda x: Decimal(x["total"]),
-        reverse=True,
-    )[:5]
-
+    spent = [e for e in debits if e.month == month]
+    unconverted = [
+        t for t in db.execute(select(Transaction).where(Transaction.amount_base.is_(None))).scalars()
+        if month_key(as_utc(t.txn_date) or as_utc(t.created_at)) == month
+    ]
+    first = db.scalar(select(func.min(Transaction.txn_date)))
     return {
-        "month": this_month,
+        "month": month,
+        "current_month": month_key(now),
+        "first_month": month_key(first) if first else month_key(now),
         "base_currency": BASE_CURRENCY,
-        "spend_base": str(spend_base),
-        "income_base": str(income_base),
-        "by_category": by_category_list,
-        "top_merchants": top_merchants,
-        "monthly_trend": [{"month": k, "total": str(trend[k])} for k in trend_keys],
-        "unconverted_count": unconverted_count,
+        "spend_base": str(by_month[month]),
+        "income_base": str(sum((e.amount for e in credits if e.month == month), Decimal(0))),
+        "prev_spend_base": str(prev_spend),
+        "prev_is_partial": partial,
+        "by_category": _ranked(spent, "category"),
+        "top_merchants": _ranked(spent, "merchant")[:6],
+        "monthly_trend": [{"month": k, "total": str(by_month[k])} for k in recent_months(month, 6)],
+        "unconverted_count": len(unconverted),
     }

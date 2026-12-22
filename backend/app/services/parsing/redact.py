@@ -1,14 +1,11 @@
-"""PII redaction — runs on email text BEFORE it is sent to a third-party LLM.
+"""PII redaction - runs on ALL email text before it is sent to an LLM.
 
-Hard constraint #3: card digits, phone numbers, emails, IDs, and the account
-holder's name must be masked before leaving the machine. We deliberately keep
-amounts, currencies, dates and merchant names intact (the LLM needs them).
+Hard constraint #3: card digits, phone numbers, emails, addresses and people's
+names never leave the machine. Amounts, dates and shop names are kept because
+the model needs them. Only per-type counts are logged, never values.
 
-We log only *that* redaction happened and per-type counts — never the values.
-This is regex-based best-effort: it favours over-redaction (masking a real
-order number) over under-redaction (leaking a card). Names/addresses can't be
-fully caught by regex, so we also mask any names explicitly passed in (e.g. the
-connected account's name/email).
+Best effort by nature, so it leans towards over-redacting. Links are removed
+entirely: receipts embed signed URLs that open the order without a login.
 """
 
 from __future__ import annotations
@@ -16,74 +13,77 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-# Order matters: longer/more-specific patterns first so they win.
-_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
-# 13-19 digits, optionally grouped by spaces/dashes (card PANs). Keep last 4.
-_CARD_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-# Phones / account / order / ID numbers: a digit run using only space, dash,
-# parens or + as separators (NOT "." or "," — those guard amounts like 48.00),
-# then we keep it only if it contains >= 7 digits. This single rule covers
-# separated phones, bare account/order numbers and NRIC/KTP-style IDs without
-# ever spanning across a decimal amount.
-_NUMBER_RE = re.compile(r"(?<!\d)\+?\d[\d ()-]{5,}\d(?!\d)")
-_MIN_NUMBER_DIGITS = 7
+_URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+_CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+# Separators exclude "." and "," so amounts can never be swallowed.
+_NUMBER = re.compile(r"(?<!\d)\+?\d[\d ()-]{5,}\d(?!\d)")
+_DATE = re.compile(r"\d{1,2}-\d{1,2}-\d{4}|\d{4}-\d{2}-\d{2}")
+
+# "Hi Jane Doe," / "Yth. Bapak/Ibu JANE DOE," / "Issued to J.Doe"
+_PERSON = re.compile(
+    r"(\b(?:Hi|Hey|Hello|Dear|Halo|Yth\.?(?: Bapak/Ibu| Bpk/Ibu)?|Passenger|Ordered by|Issued to|"
+    r"Diterbitkan (?:untuk|oleh)(?: Pengemudi)?|(?:issued by the )?driver|Penerima|Recipient|"
+    r"Ship(?:ping)? to|Bill(?:ed)? to|Customer(?: name)?|Name|Nama)\b[ \t:|]*\n?[ \t]*)"
+    r"([^\W\d_][\w.'-]*(?: [^\W\d_][\w.'-]*){0,5})", re.I)
+_PLACE = re.compile(
+    r"((?:Delivery (?:location|address)|Lokasi Pengantaran|Shipping address|Billing address|"
+    r"Alamat|Address|Deliver(?:ed|y)? to)[ \t:|]*\n?)([^\n]+)", re.I)
+_STREET = re.compile(
+    r"[^\n,:|]*\b(?:Jalan|Jln|Jl|Lorong|Taman|Blok|Block|Residence|Kondominium|Apartment|Street|Avenue)\b[^\n|]*",
+    re.I)
+# Greetings followed by an ordinary word ("Dear Customer") aren't names.
+_NOT_NAMES = {"customer", "valued", "there", "user", "nasabah", "goodfriends", "all", "friend", "rate", "is", "for"}
 
 
 @dataclass
 class RedactionSummary:
     counts: dict[str, int] = field(default_factory=dict)
 
-    def bump(self, kind: str, n: int) -> None:
-        if n:
-            self.counts[kind] = self.counts.get(kind, 0) + n
-
     @property
     def total(self) -> int:
         return sum(self.counts.values())
 
 
-def _mask_card(m: re.Match) -> str:
-    digits = re.sub(r"\D", "", m.group(0))
-    return f"[CARD ****{digits[-4:]}]" if len(digits) >= 4 else "[CARD]"
+def account_name_variants(email: str | None, full_name: str = "") -> list[str]:
+    """Names to mask: the configured full name, its words, and the words of the
+    account's email address ("jane.doe@..." -> jane, doe)."""
+    words = re.split(r"[^\w]+", full_name) + re.split(r"[\W\d_]+", (email or "").split("@")[0])
+    return [n for n in dict.fromkeys([full_name.strip(), *words]) if len(n) >= 3]
 
 
 def redact(text: str, names: list[str] | None = None) -> tuple[str, RedactionSummary]:
-    """Return (redacted_text, summary). `names` are extra literals to mask
-    (e.g. the account holder's name), matched case-insensitively."""
     summary = RedactionSummary()
 
-    # Explicit names first (before email masking removes address fragments).
-    for name in names or []:
-        name = name.strip()
-        if len(name) < 3:
-            continue
-        pattern = re.compile(re.escape(name), re.IGNORECASE)
-        text, n = pattern.subn("[NAME]", text)
-        summary.bump("name", n)
+    def sub(kind: str, rex: re.Pattern, repl) -> None:
+        nonlocal text
+        hits = 0
 
-    text, n = _EMAIL_RE.subn("[EMAIL]", text)
-    summary.bump("email", n)
+        def one(m: re.Match) -> str:
+            nonlocal hits
+            out = repl(m) if callable(repl) else repl
+            hits += out != m.group(0)
+            return out
 
-    cards = 0
+        text = rex.sub(one, text)
+        if hits:
+            summary.counts[kind] = summary.counts.get(kind, 0) + hits
 
-    def _card_sub(m: re.Match) -> str:
-        nonlocal cards
-        cards += 1
-        return _mask_card(m)
+    def person(m: re.Match) -> str:
+        return m.group(0) if m.group(2).split()[0].lower() in _NOT_NAMES else m.group(1) + "[NAME]"
 
-    text = _CARD_RE.sub(_card_sub, text)
-    summary.bump("card", cards)
+    def number(m: re.Match) -> str:
+        if _DATE.fullmatch(m.group(0).split(" ")[0]):
+            return m.group(0)
+        return "[NUMBER]" if sum(c.isdigit() for c in m.group(0)) >= 7 else m.group(0)
 
-    numbers = 0
-
-    def _number_sub(m: re.Match) -> str:
-        nonlocal numbers
-        if sum(c.isdigit() for c in m.group(0)) < _MIN_NUMBER_DIGITS:
-            return m.group(0)  # too short to be sensitive (keep, e.g. amounts)
-        numbers += 1
-        return "[NUMBER]"
-
-    text = _NUMBER_RE.sub(_number_sub, text)
-    summary.bump("number", numbers)
-
+    sub("url", _URL, "[LINK]")
+    sub("email", _EMAIL, "[EMAIL]")
+    sub("name", _PERSON, person)
+    for name in sorted(names or [], key=len, reverse=True):
+        sub("name", re.compile(rf"(?<![^\W_]){re.escape(name)}(?![^\W_])", re.I), "[NAME]")
+    sub("address", _PLACE, lambda m: m.group(1) + "[ADDRESS]")
+    sub("address", _STREET, "[ADDRESS]")
+    sub("card", _CARD, "[CARD]")
+    sub("number", _NUMBER, number)
     return text, summary

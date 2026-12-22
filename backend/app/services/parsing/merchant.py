@@ -1,60 +1,57 @@
-"""Merchant normalization.
-
-Maps raw merchant strings (`GRAB* 1234`, `GRAB MALAYSIA`, `7-ELEVEN #221`) to a
-single canonical name (`Grab`, `7-Eleven`). This is a first pass — deliberately
-small and rule-based; it grows as real merchant strings show up. The goal is
-just to collapse obvious variants so dashboards/aggregation aren't fragmented.
-"""
+"""Merchant normalization: many raw descriptors -> one readable name."""
 
 from __future__ import annotations
 
 import re
 
-# Canonical name -> regex that identifies the merchant in a raw string.
-# Ordered: first match wins.
-_CANONICAL_PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("Grab", re.compile(r"\bgrab\b", re.I)),
-    ("Shopee", re.compile(r"\bshopee\b", re.I)),
-    ("Lazada", re.compile(r"\blazada\b", re.I)),
-    ("Foodpanda", re.compile(r"\bfood\s*panda\b", re.I)),
-    ("Touch 'n Go", re.compile(r"touch\s*'?\s*n\s*go|\btng\b|\btngd\b", re.I)),
-    ("7-Eleven", re.compile(r"7[\s-]*eleven|7-11", re.I)),
-    ("Lalamove", re.compile(r"\blalamove\b", re.I)),
-    ("Netflix", re.compile(r"\bnetflix\b", re.I)),
-    ("Spotify", re.compile(r"\bspotify\b", re.I)),
-    ("Apple", re.compile(r"\bapple\.com|\bapple\b", re.I)),
-    ("Google", re.compile(r"\bgoogle\b", re.I)),
-    ("Shell", re.compile(r"\bshell\b", re.I)),
-    ("Petronas", re.compile(r"\bpetronas\b|\bpetron\b", re.I)),
+# First match wins. Matched on word boundaries so "Digital" isn't "Digi".
+_CANONICAL: list[tuple[str, str]] = [
+    ("GrabPay top-up", r"^grabpay"),
+    ("Grab", r"^grab(?:\s*\*.*| malaysia| ?taxi)?$"),
+    ("Google Play", r"^google(?:\s+google)?\s*\*?(?:\s*play)?$"),
+    ("TIME Internet", r"^(?:tt ?dotcom|time ?dotcom)\b"),
+    ("TNB", r"\b(?:my ?)?tnb\b|\btenaga nasional\b"),
+    ("GoPay top-up", r"^gopay top"),
+    ("Digi", r"^digi\b"),
+    ("ChatGPT", r"\bchatgpt\b"),
+    ("OpenAI", r"\bopenai\b"),
+    ("YouTube", r"\byoutube\b"),
+    ("Instagram", r"\binstagram\b"),
+    ("LinkedIn", r"\blinkedin\b"),
+    ("Steam", r"^steam\b"),
+    ("Shopee", r"\bshopee"),
+    ("Lazada", r"\blazada"),
+    ("Tokopedia", r"\btokopedia"),
+    ("Foodpanda", r"\bfood ?panda"),
+    ("Touch 'n Go", r"\btouch ?'?n'? ?go\b|\btngd?\b"),
+    ("7-Eleven", r"\b7[ -]?eleven\b"),
+    ("Nando's", r"\bnando.?s\b"),
+    ("McDonald's", r"\bmcdonald.?s\b"),
+    ("Netflix", r"\bnetflix\b"),
+    ("Spotify", r"\bspotify\b"),
+    ("Discord", r"\bdiscord\b"),
 ]
+_RULES = [(name, re.compile(rx, re.I)) for name, rx in _CANONICAL]
 
-# Noise tokens commonly appended to card-network merchant descriptors.
-_NOISE = re.compile(
-    r"""
-    \*\s*\d+            # GRAB* 1234
-    | \#\s*\d+          # store numbers: #221
-    | \b\d{4,}\b        # long digit runs (terminal ids)
-    | \b(?:sdn\s+bhd|bhd|pte\s+ltd|ltd|inc|llc|enterprise|trading)\b
-    | \bmalaysia\b | \bkuala\s+lumpur\b | \bkl\b | \bmy\b
-    """,
-    re.I | re.X,
-)
+# Card networks prefix the shop with the processor: "GOOGLE*INSTAGRAM".
+_PROCESSOR = re.compile(r"^(?:google(?: google)?|paypal|sq|sp|stripe|ipay88)\s*\*\s*(?=\S)", re.I)
+_LEGAL = re.compile(
+    r"\b(?:sdn\.? ?bhd|bhd|pte\.? ?ltd|ltd|inc|llc|gmbh|tbk|opco|lda)\b\.?.*$|^pt\s+", re.I)
+_CODE = re.compile(r"\*\s*\S*\d\S*|#\s*\d+|\b\d{4,}\b")
 
 
 def normalize_merchant(raw: str | None) -> str | None:
-    if not raw:
+    if not raw or not raw.strip():
         return None
-    text = raw.strip()
-
-    for canonical, pattern in _CANONICAL_PATTERNS:
-        if pattern.search(text):
-            return canonical
-
-    # Generic cleanup: strip noise, collapse whitespace, Title Case.
-    cleaned = _NOISE.sub(" ", text)
-    cleaned = re.sub(r"[^A-Za-z0-9&'.\- ]+", " ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -.")
+    text = _PROCESSOR.sub("", " ".join(raw.split()))
+    for name, rex in _RULES:
+        if rex.search(text):
+            return name
+    cleaned = _CODE.sub(" ", _LEGAL.sub("", text))
+    cleaned = " ".join(cleaned.split()).strip(" -.,*/")
     if not cleaned:
-        return text.strip() or None
-    # Title-case but keep all-caps acronyms readable.
-    return " ".join(w if w.isupper() and len(w) <= 4 else w.capitalize() for w in cleaned.split())
+        return text[:256]
+    # Only fix shouting; mixed-case names are already how the shop writes them.
+    if cleaned.isupper() and len(cleaned) > 4:
+        cleaned = " ".join(w.capitalize() for w in cleaned.split())
+    return cleaned[:256]

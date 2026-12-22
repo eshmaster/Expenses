@@ -33,6 +33,8 @@ PARSE_UNMATCHED = "unmatched"  # no rule matched -> candidate for the LLM (Phase
 PARSE_ERROR = "error"  # parsing raised; left for retry/inspection
 PARSE_LLM_SKIPPED = "llm_skipped"  # LLM judged it not a transaction
 PARSE_LLM_ERROR = "llm_error"  # LLM call/parse failed; retryable
+PARSE_IGNORED = "ignored"  # understood, and not a purchase (promo, statement...)
+PARSE_DELETED = "deleted"  # the user deleted its transaction; never recreate it
 
 
 class OAuthCredential(Base):
@@ -47,6 +49,8 @@ class OAuthCredential(Base):
     scopes: Mapped[str] = mapped_column(Text, default="")
     # Fernet-encrypted Google credentials JSON (token + refresh_token + metadata).
     encrypted_token: Mapped[bytes] = mapped_column(LargeBinary)
+    # Google rejected the token (expired/revoked); the user must sign in again.
+    needs_reconnect: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -70,6 +74,8 @@ class EmailMessage(Base):
     # Parsing lifecycle (see PARSE_* constants). NOTE: no body/snippet column on
     # purpose — bodies are fetched at parse time and discarded (constraint #5).
     parse_status: Mapped[str] = mapped_column(String(16), default=PARSE_PENDING)
+    # Rules version that last read this email; older ones are re-read on sync.
+    parser_version: Mapped[int] = mapped_column(default=0)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -180,6 +186,8 @@ class Transaction(Base):
     )
     # User has confirmed/cleared this from the review queue.
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Corrected by hand: re-reading the email must not overwrite it.
+    user_edited: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

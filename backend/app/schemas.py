@@ -6,19 +6,35 @@ from __future__ import annotations
 import re
 from datetime import date as date_type
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import Query
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+from app.services.categorize import DEFAULT_CATEGORIES
+from app.services.parsing.money import parse_number
+
+
+Month = Annotated[str | None, Query(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")]
+
+
+def _known_category(v: str | None) -> str | None:
+    if v is not None and v not in DEFAULT_CATEGORIES:
+        raise ValueError("Unknown category")
+    return v
+
+
+Category = Annotated[str | None, AfterValidator(_known_category)]
 
 
 class TransactionCreate(BaseModel):
     merchant: str = Field(min_length=1, max_length=256)
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
-    currency: str = Field(default="MYR", min_length=3, max_length=3)
+    currency: str = Field(default="MYR", pattern=r"^[A-Za-z]{3}$")
     direction: Literal["debit", "credit"] = "debit"
     date: datetime | None = None
-    category: str | None = Field(default=None, max_length=64)
+    category: Category = None
 
     @field_validator("currency")
     @classmethod
@@ -29,10 +45,10 @@ class TransactionCreate(BaseModel):
 class TransactionUpdate(BaseModel):
     merchant: str | None = Field(default=None, min_length=1, max_length=256)
     amount: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
-    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3}$")
     direction: Literal["debit", "credit"] | None = None
     date: datetime | None = None
-    category: str | None = Field(default=None, max_length=64)
+    category: Category = None
     reviewed: bool | None = None
     # Set false to clear a suspected-duplicate flag (keep both transactions).
     is_duplicate: bool | None = None
@@ -86,28 +102,7 @@ class LLMResult(BaseModel):
             return None
         if isinstance(v, (int, float, Decimal)):
             return v
-        s = re.sub(r"[^\d.,]", "", str(v))
-        if not s:
-            return None
-        if "," in s and "." in s:
-            # The right-most separator is the decimal point.
-            if s.rfind(",") > s.rfind("."):
-                s = s.replace(".", "").replace(",", ".")
-            else:
-                s = s.replace(",", "")
-        elif "," in s:
-            # One comma with 1-2 trailing digits is a decimal; else thousands.
-            frac = s.rsplit(",", 1)[-1]
-            s = s.replace(",", ".") if s.count(",") == 1 and len(frac) <= 2 else s.replace(",", "")
-        elif "." in s:
-            # One dot with 1-2 trailing digits is a decimal; else thousands.
-            frac = s.rsplit(".", 1)[-1]
-            if not (s.count(".") == 1 and len(frac) <= 2):
-                s = s.replace(".", "")
-        try:
-            return Decimal(s)
-        except (InvalidOperation, ValueError):
-            return None
+        return parse_number(re.sub(r"[^\d.,]", "", str(v)))
 
     @field_validator("date", mode="before")
     @classmethod

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
@@ -12,14 +13,23 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import Transaction
+from app.schemas import Month
 from app.services.dashboard import build_summary
+from app.services.ledger import TRANSFERS
+from app.services.timeutil import month_key
 
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 _COLUMNS = [
     "date", "merchant", "category", "direction",
-    "amount", "currency", "amount_myr", "source", "confidence", "parser",
+    "amount", "currency", "amount_myr", "source", "counted", "confidence", "parser",
 ]
+
+
+def _cell(text: str) -> str:
+    """Merchant names come from emails. A leading = + - @ would run as a formula
+    when the CSV is opened in Excel, so neutralize it."""
+    return "'" + text if text[:1] in "=+-@\t\r" else text
 
 
 def _all_transactions(db: Session) -> list[Transaction]:
@@ -39,13 +49,14 @@ def export_csv(db: Session = Depends(get_db)):
         writer.writerow(
             [
                 t.txn_date.date().isoformat() if t.txn_date else "",
-                t.merchant or t.merchant_raw or "",
+                _cell(t.merchant or t.merchant_raw or ""),
                 t.category or "",
                 t.direction,
                 f"{t.amount}",
                 t.currency,
                 f"{t.amount_base}" if t.amount_base is not None else "",
                 t.source,
+                "no" if t.duplicate_of_id or t.category == TRANSFERS else "yes",
                 t.confidence,
                 t.parser or "",
             ]
@@ -58,7 +69,7 @@ def export_csv(db: Session = Depends(get_db)):
 
 
 @router.get("/summary.pdf")
-def export_pdf(db: Session = Depends(get_db)):
+def export_pdf(month: Month = None, db: Session = Depends(get_db)):
     # Imported lazily so the rest of the app doesn't need reportlab at import time.
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -72,7 +83,7 @@ def export_pdf(db: Session = Depends(get_db)):
         TableStyle,
     )
 
-    summary = build_summary(db)
+    summary = build_summary(db, month)
     accent = colors.HexColor("#16a34a")
     grey = colors.HexColor("#64748b")
     styles = getSampleStyleSheet()
@@ -96,7 +107,7 @@ def export_pdf(db: Session = Depends(get_db)):
     base = summary["base_currency"]
     spend = summary["spend_base"]
     income = summary["income_base"]
-    net = f"{float(income) - float(spend):.2f}"
+    net = f"{Decimal(income) - Decimal(spend):.2f}"
     kpi = Table(
         [["Spent this month", "Income this month", "Net"],
          [f"{base} {spend}", f"{base} {income}", f"{base} {net}"]],
@@ -128,7 +139,10 @@ def export_pdf(db: Session = Depends(get_db)):
     flow.append(Spacer(1, 8 * mm))
 
     flow.append(Paragraph("Transactions", styles["Heading3"]))
-    txns = _all_transactions(db)[:40]
+    txns = [
+        t for t in _all_transactions(db)
+        if t.txn_date and month_key(t.txn_date) == summary["month"] and not t.duplicate_of_id
+    ]
     rows = [["Date", "Merchant", "Category", f"Amount", "Cur", f"≈{base}"]]
     for t in txns:
         rows.append(

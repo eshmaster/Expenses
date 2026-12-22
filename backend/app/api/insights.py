@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.schemas import BudgetUpsert
+from app.schemas import BudgetUpsert, Month
 from app.services import budgets as budget_service
 from app.services.anomalies import detect_anomalies
 from app.services.categorize import DEFAULT_CATEGORIES
@@ -26,8 +26,8 @@ def recurring(db: Session = Depends(get_db)):
 
 
 @router.get("/budgets")
-def list_budgets(db: Session = Depends(get_db)):
-    return budget_service.list_budgets(db)
+def list_budgets(month: Month = None, db: Session = Depends(get_db)):
+    return budget_service.list_budgets(db, month)
 
 
 @router.put("/budgets/{category}")

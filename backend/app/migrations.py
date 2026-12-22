@@ -56,3 +56,14 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE transactions ADD COLUMN amount_base NUMERIC")
                 )
+
+    # Columns added since, as (table, column, definition).
+    added = [
+        ("email_messages", "parser_version", "INTEGER DEFAULT 0"),
+        ("transactions", "user_edited", "BOOLEAN DEFAULT 0"),
+        ("oauth_credentials", "needs_reconnect", "BOOLEAN DEFAULT 0"),
+    ]
+    for table, column, definition in added:
+        if table in tables and column not in {c["name"] for c in inspector.get_columns(table)}:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))

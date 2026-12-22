@@ -1,9 +1,9 @@
-"""Gmail fetch service — read-only.
+"""Gmail ingestion (read-only): list, read, parse, reconcile.
 
-Connects with the stored, encrypted OAuth credentials and pulls recent message
-metadata. We deliberately request `format=metadata` so the Gmail API returns
-only headers, never the message body (constraint #5). Ingestion is idempotent:
-messages are keyed by Gmail's message id, and we skip ids we've already stored.
+Email bodies exist only in memory while being parsed (constraint #5). Ingestion
+is idempotent: each email is keyed by Gmail's message id. A sync works in small
+steps so the UI can show progress, and picks up three kinds of work: emails not
+seen before, ones that failed, and ones last read by an older parser version.
 """
 
 from __future__ import annotations
@@ -11,22 +11,26 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
-from sqlalchemy import delete, select
+from googleapiclient.errors import HttpError
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import (
+    PARSE_DELETED,
     PARSE_ERROR,
+    PARSE_IGNORED,
     PARSE_LLM_ERROR,
     PARSE_LLM_SKIPPED,
     PARSE_PARSED,
     PARSE_PENDING,
     PARSE_UNMATCHED,
-    SOURCE_RECEIPT,
     EmailMessage,
     OAuthCredential,
     Transaction,
@@ -34,21 +38,38 @@ from app.models import (
 from app.security import crypto
 from app.services import fx, google_oauth, llm
 from app.services.categorize import categorize
-from app.services.parsing import bank_rules
+from app.services.parsing import money
+from app.services.parsing.bank_rules import (
+    IGNORE,
+    PARSER_VERSION,
+    ParsedTransaction,
+    parse_transaction_email,
+)
 from app.services.parsing.email_body import extract_plain_text
 from app.services.parsing.merchant import normalize_merchant
-from app.services.parsing.redact import redact
-from app.services.reconcile import flag_if_duplicate
+from app.services.parsing.redact import account_name_variants, redact
+from app.services.reconcile import reconcile
+from app.services.timeutil import to_local
 
 logger = logging.getLogger("expenses.gmail")
 
-# Gmail's list endpoint caps a page at 500; we page in chunks up to the configured
-# total so a 6-month backfill can span multiple pages.
-GMAIL_PAGE_SIZE = 100
+SYNC_STEP = 100  # emails read per request
+READ_BATCH = 25  # emails per Gmail batch call (stays under its rate limit)
+MAX_LISTED = 5000
+LLM_STEP = 15
+LLM_MAX_CHARS = 6000  # receipts put the total near the top; the rest is footer
 
-# Max emails the LLM fallback processes per click, so each run stays responsive
-# (the UI reports how many remain and the user can run it again).
-LLM_BATCH_LIMIT = 60
+# Full-text words found in emails about money. This filters on content, never on
+# sender, so a shop we've never heard of still gets through; it just avoids
+# downloading thousands of newsletters to reach a few months back.
+_MONEY_WORDS = (
+    "receipt resit invoice payment paid purchase transaction order refund charged "
+    "debited subscription transaksi pembayaran bayar pesanan struk tagihan total"
+)
+
+
+class GmailAuthError(Exception):
+    """Google no longer accepts the stored sign-in."""
 
 
 def get_connected_account(db: Session) -> OAuthCredential | None:
@@ -57,32 +78,16 @@ def get_connected_account(db: Session) -> OAuthCredential | None:
     ).scalar_one_or_none()
 
 
-def _credentials_from_record(rec: OAuthCredential) -> Credentials:
-    data = json.loads(crypto.decrypt(rec.encrypted_token))
-    return Credentials.from_authorized_user_info(data, scopes=google_oauth.GMAIL_SCOPES)
-
-
-def _save_credentials(
-    db: Session, creds: Credentials, email: str | None = None
-) -> OAuthCredential:
+def _save_credentials(db: Session, creds: Credentials, email: str | None = None) -> OAuthCredential:
     rec = get_connected_account(db)
-    encrypted = crypto.encrypt(creds.to_json())
-    scopes = " ".join(creds.scopes or google_oauth.GMAIL_SCOPES)
     if rec is None:
-        rec = OAuthCredential(
-            provider="google",
-            email_address=email,
-            scopes=scopes,
-            encrypted_token=encrypted,
-        )
+        rec = OAuthCredential(provider="google")
         db.add(rec)
-    else:
-        rec.encrypted_token = encrypted
-        rec.scopes = scopes
-        if email:
-            rec.email_address = email
+    rec.encrypted_token = crypto.encrypt(creds.to_json())
+    rec.scopes = " ".join(creds.scopes or google_oauth.GMAIL_SCOPES)
+    rec.email_address = email or rec.email_address
+    rec.needs_reconnect = False
     db.commit()
-    db.refresh(rec)
     return rec
 
 
@@ -91,22 +96,28 @@ def store_credentials_from_flow(db: Session, flow) -> OAuthCredential:
     creds = flow.credentials
     service = build("gmail", "v1", credentials=creds, cache_discovery=False)
     profile = service.users().getProfile(userId="me").execute()
-    email = profile.get("emailAddress")
-    logger.info("Gmail connected for %s (scopes=%s)", email, creds.scopes)
-    return _save_credentials(db, creds, email=email)
+    return _save_credentials(db, creds, email=profile.get("emailAddress"))
 
 
-def _build_service(db: Session):
+def _open(db: Session):
+    """(service, account), refreshing the access token if needed."""
     rec = get_connected_account(db)
     if rec is None:
-        return None, None
-    creds = _credentials_from_record(rec)
-    # Refresh an expired access token and persist the refreshed credentials.
-    if creds.expired and creds.refresh_token:
-        creds.refresh(GoogleRequest())
-        rec = _save_credentials(db, creds, email=rec.email_address)
-    service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-    return service, rec
+        raise GmailAuthError("Gmail isn't connected.")
+    creds = Credentials.from_authorized_user_info(
+        json.loads(crypto.decrypt(rec.encrypted_token)), scopes=google_oauth.GMAIL_SCOPES
+    )
+    try:
+        if not creds.valid:
+            creds.refresh(GoogleRequest())
+            _save_credentials(db, creds)
+    except RefreshError as exc:
+        # Usual cause: Google ends sign-ins after 7 days while the OAuth app is
+        # in "Testing". Remember it, so the UI says so instead of "Connected".
+        rec.needs_reconnect = True
+        db.commit()
+        raise GmailAuthError("Google signed you out. Reconnect Gmail to keep syncing.") from exc
+    return build("gmail", "v1", credentials=creds, cache_discovery=False), rec
 
 
 def disconnect(db: Session) -> bool:
@@ -118,352 +129,217 @@ def disconnect(db: Session) -> bool:
     return True
 
 
-def _list_message_ids(service, query: str | None, max_total: int) -> list[str]:
-    """Page through messages.list (newest first), honoring an optional search
-    query, until we have max_total ids or run out of pages."""
+# --- reading ---------------------------------------------------------------
+
+def _list_ids(service, query: str) -> list[str]:
     ids: list[str] = []
-    page_token: str | None = None
-    while len(ids) < max_total:
-        resp = (
-            service.users()
-            .messages()
-            .list(
-                userId="me",
-                q=query or None,
-                maxResults=min(GMAIL_PAGE_SIZE, max_total - len(ids)),
-                pageToken=page_token,
-            )
-            .execute()
-        )
-        ids.extend(m["id"] for m in resp.get("messages", []))
-        page_token = resp.get("nextPageToken")
-        if not page_token:
+    token = None
+    while len(ids) < MAX_LISTED:
+        page = service.users().messages().list(
+            userId="me", q=query, maxResults=500, pageToken=token
+        ).execute()
+        ids += [m["id"] for m in page.get("messages", [])]
+        token = page.get("nextPageToken")
+        if not token:
             break
-    return ids[:max_total]
+    return ids
 
 
-def sync_recent(db: Session, query: str | None = None) -> dict:
-    """Fetch metadata for matching messages; store new ones idempotently.
+def _read(service, ids: list[str]) -> dict[str, dict | Exception]:
+    """Full messages by id; an entry is the exception if that one failed."""
+    out: dict[str, dict | Exception] = {}
 
-    `query` overrides the configured Gmail search (e.g. a UI time range);
-    when None, the configured default (time-bounded) is used.
-    """
-    service, rec = _build_service(db)
-    if service is None:
-        return {"connected": False, "fetched": 0, "new": 0}
+    def done(request_id, response, exception):
+        out[request_id] = exception or response
 
-    settings = get_settings()
-    effective_query = query if query is not None else settings.gmail_fetch_query
-    ids = _list_message_ids(service, effective_query, settings.gmail_fetch_max)
+    for i in range(0, len(ids), READ_BATCH):
+        batch = service.new_batch_http_request(callback=done)
+        for mid in ids[i : i + READ_BATCH]:
+            batch.add(service.users().messages().get(userId="me", id=mid, format="full"), request_id=mid)
+        batch.execute()
+    return out
 
-    new_count = 0
-    for mid in ids:
-        already = db.execute(
-            select(EmailMessage.id).where(EmailMessage.gmail_message_id == mid)
-        ).first()
-        if already:
-            continue  # idempotent: never re-insert a message we've seen
 
-        # metadata format => headers only; the body is never transferred or stored.
-        msg = (
-            service.users()
-            .messages()
-            .get(
-                userId="me",
-                id=mid,
-                format="metadata",
-                metadataHeaders=["From", "Subject", "Date"],
-            )
-            .execute()
-        )
-        headers = {
-            h["name"].lower(): h["value"]
-            for h in msg.get("payload", {}).get("headers", [])
-        }
-        raw_internal = msg.get("internalDate")
-        internal_dt = (
-            datetime.fromtimestamp(int(raw_internal) / 1000, tz=timezone.utc)
-            if raw_internal
-            else None
-        )
-        db.add(
-            EmailMessage(
-                gmail_message_id=mid,
-                thread_id=msg.get("threadId"),
-                from_address=headers.get("from"),
-                subject=headers.get("subject"),
-                internal_date=internal_dt,
-            )
-        )
-        new_count += 1
+def _fill_headers(em: EmailMessage, msg: dict) -> None:
+    headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
+    em.thread_id = msg.get("threadId")
+    em.from_address = headers.get("from", "")[:512]
+    em.subject = headers.get("subject", "")[:1024]
+    if msg.get("internalDate"):
+        em.internal_date = datetime.fromtimestamp(int(msg["internalDate"]) / 1000, tz=timezone.utc)
 
-    db.commit()
-    logger.info(
-        "Gmail sync: %d fetched, %d new (account=%s)",
-        len(ids),
-        new_count,
-        rec.email_address,
-    )
-    return {
-        "connected": True,
-        "email": rec.email_address,
-        "fetched": len(ids),
-        "new": new_count,
+
+# --- storing results -------------------------------------------------------
+
+def _existing(db: Session, em: EmailMessage) -> Transaction | None:
+    return db.execute(
+        select(Transaction).where(Transaction.gmail_message_id == em.gmail_message_id)
+    ).scalar_one_or_none()
+
+
+def unlink_and_delete(db: Session, txn: Transaction) -> None:
+    """Delete, first freeing anything linked to it as a duplicate."""
+    db.execute(update(Transaction).where(Transaction.duplicate_of_id == txn.id)
+               .values(duplicate_of_id=None, reviewed=False))
+    db.delete(txn)
+
+
+def _store(db: Session, em: EmailMessage, p: ParsedTransaction) -> None:
+    """Create the email's transaction, or repair the one an older parser made."""
+    merchant = normalize_merchant(p.merchant_raw)
+    values = {
+        "merchant_raw": p.merchant_raw and p.merchant_raw[:512], "merchant": merchant,
+        "amount": p.amount, "currency": p.currency, "direction": p.direction,
+        "txn_date": p.txn_date, "card_last4": p.card_last4, "source": p.source,
+        "confidence": p.confidence, "parser": p.parser,
+        "category": categorize(db, merchant, p.direction, p.category),
+        "amount_base": fx.to_base(db, p.amount, p.currency, p.txn_date),
     }
+    txn = _existing(db, em)
+    if txn is None:
+        db.add(Transaction(gmail_message_id=em.gmail_message_id, **values))
+    elif not txn.user_edited:
+        for key, value in values.items():
+            setattr(txn, key, value)
+    em.parse_status = PARSE_PARSED
 
 
-def _fetch_body_text(service, gmail_message_id: str) -> str:
-    """Fetch a message's full payload and return plain text. Caller discards it."""
-    msg = (
-        service.users()
-        .messages()
-        .get(userId="me", id=gmail_message_id, format="full")
-        .execute()
+def _apply_rules(db: Session, em: EmailMessage, msg: dict) -> None:
+    result = parse_transaction_email(
+        em.from_address, em.subject, extract_plain_text(msg.get("payload", {})),
+        to_local(em.internal_date) if em.internal_date else None,
     )
-    return extract_plain_text(msg.get("payload", {}))
+    if isinstance(result, ParsedTransaction):
+        _store(db, em, result)
+        return
+    txn = _existing(db, em)
+    if result is None and txn and (txn.parser or "").startswith("llm:"):
+        em.parse_status = PARSE_PARSED  # rules don't know it, the LLM already did
+        return
+    if txn and not txn.user_edited:
+        unlink_and_delete(db, txn)  # an older parser invented it
+    em.parse_status = PARSE_IGNORED if result == IGNORE else PARSE_UNMATCHED
 
 
-def parse_pending(db: Session) -> dict:
-    """Rule-parse all messages still pending. Idempotent: only touches pending
-    rows, and never creates a second transaction for the same message."""
-    service, _rec = _build_service(db)
-    if service is None:
-        return {"connected": False, "parsed": 0, "unmatched": 0, "errors": 0, "created": 0}
+def sync_step(db: Session, months: int) -> dict:
+    """Read the next batch of emails. Call until `remaining` is 0."""
+    service, _ = _open(db)
+    # "{a b c}" is Gmail's OR
+    listed = _list_ids(service, f"newer_than:{months}m {{{_MONEY_WORDS}}}")
+    known = {em.gmail_message_id: em for em in db.execute(select(EmailMessage)).scalars()}
+    redo = [
+        mid for mid, em in known.items()
+        if em.parse_status != PARSE_DELETED
+        and (em.parse_status in (PARSE_PENDING, PARSE_ERROR) or em.parser_version != PARSER_VERSION)
+    ]
+    work = [mid for mid in listed if mid not in known] + redo
+    step = work[:SYNC_STEP]
+    before = db.scalar(select(func.count(Transaction.id)))
+    failed = 0
 
-    pending = (
-        db.execute(select(EmailMessage).where(EmailMessage.parse_status == PARSE_PENDING))
-        .scalars()
-        .all()
-    )
-    parsed = unmatched = errors = created = 0
-
-    for em in pending:
+    for mid, msg in _read(service, step).items():
+        em = known.get(mid)
+        if em is None:
+            em = EmailMessage(gmail_message_id=mid, parse_status=PARSE_PENDING)
+            db.add(em)
+        em.parser_version = PARSER_VERSION
+        if isinstance(msg, Exception):
+            gone = isinstance(msg, HttpError) and msg.resp.status == 404
+            # Deleted from Gmail: keep what we know. Otherwise retry next sync.
+            if not gone:
+                em.parse_status = PARSE_ERROR
+                failed += 1
+            continue
         try:
-            body = _fetch_body_text(service, em.gmail_message_id)
-            result = bank_rules.parse_transaction_email(
-                em.from_address, em.subject, body, em.internal_date
-            )
-            # `body` falls out of scope here — never stored, never logged.
+            with db.begin_nested():
+                _fill_headers(em, msg)
+                _apply_rules(db, em, msg)
         except Exception:
-            # Log the id only, never the content.
-            logger.exception("Parse error for message %s", em.gmail_message_id)
+            logger.exception("Parse error for message %s", mid)  # id only, never content
             em.parse_status = PARSE_ERROR
-            errors += 1
-            continue
-
-        if result is None:
-            em.parse_status = PARSE_UNMATCHED
-            unmatched += 1
-            continue
-
-        already = db.execute(
-            select(Transaction.id).where(
-                Transaction.gmail_message_id == em.gmail_message_id
-            )
-        ).first()
-        if not already:
-            # Receipt merchants come straight from the sender map (already
-            # canonical); only normalize the free-text merchants from alerts.
-            merchant = (
-                result.merchant_raw
-                if result.source == "receipt"
-                else normalize_merchant(result.merchant_raw)
-            )
-            txn = Transaction(
-                gmail_message_id=em.gmail_message_id,
-                merchant_raw=result.merchant_raw,
-                merchant=merchant,
-                amount=result.amount,
-                currency=result.currency,
-                direction=result.direction,
-                txn_date=result.txn_date,
-                card_last4=result.card_last4,
-                source=result.source,
-                confidence=result.confidence,
-                parser=result.parser,
-                category=categorize(db, merchant, result.direction),
-                amount_base=fx.to_base(db, result.amount, result.currency, result.txn_date),
-            )
-            db.add(txn)
-            flag_if_duplicate(db, txn)  # reconcile against existing transactions
-            created += 1
-        em.parse_status = PARSE_PARSED
-        parsed += 1
-
+            failed += 1
     db.commit()
-    logger.info(
-        "Parse: %d parsed, %d unmatched, %d errors, %d transactions created",
-        parsed,
-        unmatched,
-        errors,
-        created,
-    )
+    fx.backfill_missing(db)
+    reconcile(db)
     return {
-        "connected": True,
-        "parsed": parsed,
-        "unmatched": unmatched,
-        "errors": errors,
-        "created": created,
+        "processed": len(step), "failed": failed,
+        # A step that only failed must not loop forever.
+        "remaining": len(work) - len(step) if failed < len(step) or not step else 0,
+        "created": db.scalar(select(func.count(Transaction.id))) - before,
+        "for_ai": count_for_llm(db),
+        "truncated": len(listed) >= MAX_LISTED,
     }
 
 
-def parse_unmatched_with_llm(db: Session) -> dict:
-    """Run the LLM fallback over messages the rules left unmatched.
+# --- LLM fallback ----------------------------------------------------------
 
-    PII is redacted before the email text ever leaves the machine. Only
-    UNMATCHED messages are processed (cost control); each is then moved to
-    parsed / llm_skipped / llm_error so it isn't re-sent on the next run.
-    """
-    if not llm.is_configured():
-        return {"configured": False, "parsed": 0, "skipped": 0, "errors": 0, "created": 0}
+_FOR_LLM = EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_LLM_ERROR])
 
-    service, rec = _build_service(db)
-    if service is None:
-        return {"connected": False, "parsed": 0, "skipped": 0, "errors": 0, "created": 0}
 
-    account_names = [rec.email_address] if rec and rec.email_address else []
+def count_for_llm(db: Session) -> int:
+    return db.scalar(select(func.count(EmailMessage.id)).where(_FOR_LLM))
 
-    # Retry previously errored messages too (e.g. a transient/quota failure).
-    candidates = (
-        db.execute(
-            select(EmailMessage).where(
-                EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_LLM_ERROR])
-            )
-        )
-        .scalars()
-        .all()
-    )
-    # Cap each run so a big backlog stays responsive; the UI re-runs for the rest.
-    to_process = candidates[:LLM_BATCH_LIMIT]
-    remaining = max(0, len(candidates) - len(to_process))
 
-    parsed = skipped = errors = created = 0
-    consecutive_errors = 0
-    aborted = False
+def llm_step(db: Session) -> dict:
+    """Send the next few emails the rules couldn't read to the LLM, redacted."""
+    service, rec = _open(db)
+    names = account_name_variants(rec.email_address, get_settings().user_full_name)
+    # Unmatched before errored, so one bad email can't block the queue.
+    queue = db.execute(
+        select(EmailMessage).where(_FOR_LLM)
+        .order_by(EmailMessage.parse_status.desc(), EmailMessage.internal_date.desc())
+    ).scalars().all()
+    by_id = {em.gmail_message_id: em for em in queue[:LLM_STEP]}
+    created = skipped = failed = 0
 
-    for em in to_process:
-        try:
-            body = _fetch_body_text(service, em.gmail_message_id)
-            # HARD CONSTRAINT: redact PII before the text reaches the LLM.
-            redacted, summary = redact(body, names=account_names)
-            if summary.total:
-                logger.info(
-                    "Redacted PII before LLM for %s: %s",
-                    em.gmail_message_id,
-                    summary.counts,  # counts only, never the values
-                )
-            call_ok, result = llm.extract(em.subject, redacted)
-        except Exception:
-            logger.exception("LLM parse error for %s", em.gmail_message_id)
-            call_ok, result = False, None
-
-        if not call_ok:
-            # API call itself failed -> retryable; may be systemic (quota/key),
-            # so it counts toward the early-abort guard.
+    for mid, msg in _read(service, list(by_id)).items():
+        em = by_id[mid]
+        if isinstance(msg, Exception):
             em.parse_status = PARSE_LLM_ERROR
-            errors += 1
-            consecutive_errors += 1
-            if consecutive_errors >= 5 and created == 0 and parsed == 0:
-                aborted = True
-                break
+            failed += 1
             continue
-        consecutive_errors = 0  # the call worked
-
-        if result is None or not result.is_transaction or result.amount is None:
-            # Call ok but not a usable transaction -> terminal skip (not retried).
+        # HARD CONSTRAINT #3: everything sent, the subject included, is redacted.
+        text = f"Subject: {em.subject}\n\n{extract_plain_text(msg.get('payload', {}))}"
+        safe, summary = redact(text, names=names)
+        logger.info("Redacted before LLM for %s: %s", mid, summary.counts)  # counts only
+        ok, result = llm.extract(safe[:LLM_MAX_CHARS])
+        if not ok:
+            em.parse_status = PARSE_LLM_ERROR
+            failed += 1
+            if failed >= 3 and not created and not skipped:
+                break  # no quota or bad key: don't burn through the queue
+            continue
+        # Trust, but verify: the amount must literally appear in the email.
+        if (result is None or not result.is_transaction or not result.amount
+                or Decimal(result.amount) not in money.amounts_in(text)):
             em.parse_status = PARSE_LLM_SKIPPED
             skipped += 1
             continue
-
-        already = db.execute(
-            select(Transaction.id).where(
-                Transaction.gmail_message_id == em.gmail_message_id
-            )
-        ).first()
-        if not already:
-            merchant = normalize_merchant(result.merchant)
-            txn_dt = (
-                datetime.combine(result.date, datetime.min.time(), tzinfo=timezone.utc)
-                if result.date
-                else em.internal_date
-            )
-            txn = Transaction(
-                gmail_message_id=em.gmail_message_id,
-                merchant_raw=result.merchant,
-                merchant=merchant,
-                amount=result.amount,
-                currency=result.currency,
-                direction=result.direction,
-                txn_date=txn_dt,
-                source=SOURCE_RECEIPT,
-                confidence=result.confidence,
-                parser=f"llm:{get_settings().llm_provider}",
-                category=result.category or categorize(db, merchant, result.direction),
-                amount_base=fx.to_base(db, result.amount, result.currency, txn_dt),
-            )
-            db.add(txn)
-            flag_if_duplicate(db, txn)
-            created += 1
-        em.parse_status = PARSE_PARSED
-        parsed += 1
-
+        received = to_local(em.internal_date)
+        when = received
+        if result.date and abs((result.date - received.date()).days) <= 5:
+            when = datetime.combine(result.date, datetime.min.time(), tzinfo=timezone.utc)
+        _store(db, em, ParsedTransaction(
+            amount=result.amount, currency=result.currency, direction=result.direction,
+            merchant_raw=result.merchant, txn_date=when, card_last4=None,
+            confidence=min(result.confidence, 0.9), parser=f"llm:{get_settings().llm_provider}",
+            category=result.category,
+        ))
+        created += 1
     db.commit()
-    logger.info(
-        "LLM parse: %d parsed, %d skipped, %d errors, %d created (aborted=%s)",
-        parsed,
-        skipped,
-        errors,
-        created,
-        aborted,
-    )
-    return {
-        "configured": True,
-        "parsed": parsed,
-        "skipped": skipped,
-        "errors": errors,
-        "created": created,
-        "aborted": aborted,
-        "remaining": remaining,
-    }
+    reconcile(db)
+    stopped = failed > 0 and not created and not skipped
+    return {"created": created, "skipped": skipped, "failed": failed, "stopped": stopped,
+            "remaining": 0 if stopped else count_for_llm(db)}
 
 
-def reset_all_email_parsing(db: Session) -> int:
-    """Rebuild-from-scratch: delete all email-derived transactions and set every
-    message back to pending. Manual entries (no gmail_message_id) are untouched.
-    Used when the parser logic itself improves and we want a clean re-run."""
-    db.execute(delete(Transaction).where(Transaction.gmail_message_id.isnot(None)))
-    rows = db.execute(select(EmailMessage)).scalars().all()
-    for em in rows:
-        em.parse_status = PARSE_PENDING
-    db.commit()
-    return len(rows)
+def last_synced(db: Session) -> datetime | None:
+    return db.scalar(select(func.max(EmailMessage.fetched_at)))
 
 
-def reset_unparsed_to_pending(db: Session) -> int:
-    """Move unmatched/error messages back to pending so an improved parser can
-    retry them. Does not touch already-parsed messages."""
-    rows = (
-        db.execute(
-            select(EmailMessage).where(
-                EmailMessage.parse_status.in_([PARSE_UNMATCHED, PARSE_ERROR])
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for em in rows:
-        em.parse_status = PARSE_PENDING
-    db.commit()
-    return len(rows)
-
-
-def list_messages(db: Session, limit: int = 50) -> list[EmailMessage]:
-    return list(
-        db.execute(
-            select(EmailMessage)
-            .order_by(EmailMessage.internal_date.desc().nullslast())
-            .limit(limit)
-        )
-        .scalars()
-        .all()
-    )
+def outdated_count(db: Session) -> int:
+    """Emails a newer parser still has to re-read."""
+    return db.scalar(select(func.count(EmailMessage.id)).where(
+        EmailMessage.parse_status != PARSE_DELETED,
+        or_(EmailMessage.parser_version != PARSER_VERSION, EmailMessage.parser_version.is_(None)),
+    ))

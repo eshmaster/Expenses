@@ -26,9 +26,11 @@ _SYSTEM_PROMPT = (
     "and [NUMBER] are placeholders — do not try to recover them.\n\n"
     "Return ONLY a JSON object (no prose) with exactly these keys:\n"
     "- is_transaction (boolean): true ONLY if this email represents an actual "
-    "completed purchase, payment, or refund by the recipient. Newsletters, "
-    "promotions, shipping-only updates, and OTPs are NOT transactions.\n"
-    "- merchant (string|null): the store or service name.\n"
+    "completed purchase, payment, or refund by the recipient. Advertisements that "
+    "mention a price, discounts, vouchers, quotes, free trials, declined payments, "
+    "account statements, e-wallet top-ups, shipping-only updates and OTPs are NOT "
+    "transactions.\n"
+    "- merchant (string|null): the shop or service that was paid, not the bank or payment processor.\n"
     "- amount (number|null): the grand total actually paid (not subtotals/fees).\n"
     "- currency (string): 3-letter ISO code (e.g. MYR, USD, IDR). Default MYR.\n"
     '- direction (string): "debit" if money out, "credit" if money in (refund).\n'
@@ -89,7 +91,7 @@ def _call_anthropic(user_text: str) -> str:
     return "".join(block.text for block in msg.content if block.type == "text")
 
 
-def extract(subject: str | None, redacted_body: str) -> tuple[bool, LLMResult | None]:
+def extract(redacted_text: str) -> tuple[bool, LLMResult | None]:
     """Run the LLM extraction.
 
     Returns (call_ok, result):
@@ -97,16 +99,15 @@ def extract(subject: str | None, redacted_body: str) -> tuple[bool, LLMResult | 
       - (True, None):  the call worked but the response was unusable — terminal.
       - (True, LLMResult): success.
 
-    `redacted_body` MUST already be PII-redacted by the caller.
+    `redacted_text` (subject included) MUST already be PII-redacted by the caller.
     """
     s = get_settings()
-    user_text = f"Subject: {subject or ''}\n\n{redacted_body}".strip()
 
     try:
         if s.llm_provider == "openai":
-            raw = _call_openai(user_text)
+            raw = _call_openai(redacted_text)
         elif s.llm_provider == "anthropic":
-            raw = _call_anthropic(user_text)
+            raw = _call_anthropic(redacted_text)
         else:
             raise RuntimeError(f"Unknown LLM_PROVIDER: {s.llm_provider}")
     except Exception:

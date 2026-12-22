@@ -40,12 +40,12 @@ class Settings(BaseSettings):
     google_oauth_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
     # Where the callback sends the browser back to after connecting (the SPA).
     frontend_url: str = "http://localhost:5173"
-    # Gmail search query applied on every sync. Time-bounded by default so we
-    # don't trawl the whole mailbox, but NOT a sender allowlist (that would
-    # silently miss transactions and starve the Phase 5 LLM of unknown receipts).
-    gmail_fetch_query: str = "newer_than:6m"
-    # Upper bound on messages pulled per sync (across paginated pages).
-    gmail_fetch_max: int = 250
+    # Local time zone as hours from UTC (Malaysia 8, Jakarta 7). Decides which
+    # day and month a late-night purchase belongs to.
+    utc_offset_hours: float = 8
+    # Your full name as it appears in emails. Masked before any LLM call, on top
+    # of the names detected automatically.
+    user_full_name: str = ""
 
     # --- LLM fallback parser (Phase 5) ---
     llm_provider: str = "openai"  # "openai" | "anthropic"

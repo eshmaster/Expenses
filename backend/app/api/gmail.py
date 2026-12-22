@@ -1,8 +1,9 @@
-"""Gmail sync + parse endpoints."""
+"""Gmail sync and AI-fallback endpoints. Both work in steps: the client calls
+again until `remaining` is 0, so progress is visible and no request runs long."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -13,59 +14,33 @@ from app.services import llm
 router = APIRouter(prefix="/api/gmail", tags=["gmail"])
 
 
-@router.get("/llm-status")
-def llm_status():
-    """Whether the LLM fallback is usable (provider + API key configured)."""
-    return {"configured": llm.is_configured(), "provider": get_settings().llm_provider}
+@router.get("/status")
+def status(db: Session = Depends(get_db)):
+    last = gmail_service.last_synced(db)
+    return {
+        "ai_configured": llm.is_configured(),
+        "ai_provider": get_settings().llm_provider,
+        "for_ai": gmail_service.count_for_llm(db),
+        "outdated": gmail_service.outdated_count(db),
+        "last_new_email": last.isoformat() + "Z" if last else None,
+    }
+
+
+@router.post("/sync")
+def sync(months: int = Query(default=6, ge=1, le=24), db: Session = Depends(get_db)):
+    """Read and parse the next batch of emails (rules only, nothing leaves here)."""
+    try:
+        return gmail_service.sync_step(db, months)
+    except gmail_service.GmailAuthError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/parse-llm")
 def parse_llm(db: Session = Depends(get_db)):
-    """Run the LLM fallback over rule-unmatched messages (PII redacted first)."""
-    return gmail_service.parse_unmatched_with_llm(db)
-
-
-@router.post("/sync")
-def sync(
-    months: int | None = Query(default=None, ge=1, le=60),
-    db: Session = Depends(get_db),
-):
-    """Fetch matching message metadata, then rule-parse anything pending.
-
-    One click = fetch + parse. Both halves are idempotent. `months` overrides
-    the time window (newer_than:Nm); omit it to use the configured default.
-    """
-    query = f"newer_than:{months}m" if months else None
-    fetch_result = gmail_service.sync_recent(db, query=query)
-    if not fetch_result.get("connected"):
-        return fetch_result
-    parse_result = gmail_service.parse_pending(db)
-    return {**fetch_result, **{k: parse_result[k] for k in ("parsed", "unmatched", "errors", "created")}}
-
-
-@router.post("/reparse")
-def reparse(full: bool = False, db: Session = Depends(get_db)):
-    """Re-run the parser. By default only retries unmatched/errored messages.
-    With full=true, deletes email-derived transactions and re-parses everything
-    (use after the parser logic improves)."""
-    if full:
-        reset = gmail_service.reset_all_email_parsing(db)
-    else:
-        reset = gmail_service.reset_unparsed_to_pending(db)
-    result = gmail_service.parse_pending(db)
-    return {"reset_to_pending": reset, "full": full, **result}
-
-
-@router.get("/messages")
-def messages(db: Session = Depends(get_db)):
-    rows = gmail_service.list_messages(db)
-    return [
-        {
-            "id": r.gmail_message_id,
-            "from": r.from_address,
-            "subject": r.subject,
-            "date": r.internal_date.isoformat() if r.internal_date else None,
-            "parse_status": r.parse_status,
-        }
-        for r in rows
-    ]
+    """Send the next few unrecognized emails to the LLM, PII redacted."""
+    if not llm.is_configured():
+        raise HTTPException(status_code=409, detail="Add an LLM API key to .env first.")
+    try:
+        return gmail_service.llm_step(db)
+    except gmail_service.GmailAuthError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
