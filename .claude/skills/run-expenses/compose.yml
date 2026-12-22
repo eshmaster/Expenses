@@ -1,0 +1,37 @@
+# Isolated stack for agents: own project name, ports, and throwaway DB volume.
+# It never reads ./.env or ./data, so real finances, tokens and API keys are
+# unreachable. Paths are relative to the repo root (driver.mjs passes
+# --project-directory).
+name: expenses-drive
+services:
+  backend:
+    build: ./backend
+    environment:
+      DB_ENCRYPTION_KEY: throwaway-local-only # fake data only, not a secret
+      DATABASE_PATH: ./data/drive.db
+      CORS_ORIGINS: http://localhost:15173
+      FRONTEND_URL: http://localhost:15173
+    volumes:
+      - ./backend:/app
+      - drive-data:/app/data
+    ports: ["127.0.0.1:18000:8000"]
+  frontend:
+    build:
+      context: ./frontend
+      # frontend/Dockerfile ignores package-lock.json, so its `npm install`
+      # re-resolves everything (took 7 min once); `npm ci` takes ~20s.
+      dockerfile_inline: |
+        FROM node:20-alpine
+        WORKDIR /app
+        COPY package.json package-lock.json ./
+        RUN npm ci --no-audit --no-fund
+        CMD ["npm", "run", "dev"]
+    depends_on: [backend]
+    environment:
+      VITE_API_PROXY_TARGET: http://backend:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports: ["127.0.0.1:15173:5173"]
+volumes:
+  drive-data:
