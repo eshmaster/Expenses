@@ -13,7 +13,7 @@ import logging
 import math
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from google.auth.exceptions import RefreshError
@@ -52,7 +52,7 @@ from app.services.parsing.email_body import extract_plain_text
 from app.services.parsing.merchant import normalize_merchant
 from app.services.parsing.redact import account_name_variants, redact
 from app.services.reconcile import reconcile
-from app.services.timeutil import to_local
+from app.services.timeutil import as_utc, to_local
 
 logger = logging.getLogger("expenses.gmail")
 
@@ -71,7 +71,8 @@ LLM_MAX_CHARS = 6000  # receipts put the total near the top; the rest is footer
 
 # Full-text words found in emails about money. This filters on content, never on
 # sender, so a shop we've never heard of still gets through; it just avoids
-# downloading thousands of newsletters to reach a few months back.
+# downloading thousands of newsletters to reach a few months back. The query also
+# leaves out Gmail's Promotions tab: a third of the mail, and no payments in it.
 _MONEY_WORDS = (
     "receipt resit invoice payment paid purchase transaction order refund charged "
     "debited subscription transaksi pembayaran bayar pesanan struk tagihan total"
@@ -274,6 +275,19 @@ def _apply_rules(db: Session, em: EmailMessage, msg: dict) -> None:
     em.parse_status = PARSE_IGNORED if result == IGNORE else PARSE_UNMATCHED
 
 
+def _drop_unlisted(db: Session, known: dict[str, EmailMessage], listed: set[str], months: int) -> None:
+    """Settle emails the search no longer returns (promotions read before they
+    were left out), so they are neither re-read nor offered to the LLM. Ones
+    that produced a transaction are still re-read, in case it needs repairing."""
+    start = datetime.now(timezone.utc) - timedelta(days=30 * months - 3)
+    with_txn = set(db.scalars(select(Transaction.gmail_message_id)))
+    for mid, em in known.items():
+        if mid in listed or mid in with_txn or em.parse_status == PARSE_DELETED:
+            continue
+        if em.internal_date is None or as_utc(em.internal_date) >= start:
+            em.parse_status, em.parser_version = PARSE_IGNORED, PARSER_VERSION
+
+
 def _waiting(remaining: int, wait: int, db: Session) -> dict:
     return {"processed": 0, "failed": 0, "created": 0, "remaining": remaining, "wait": wait,
             "for_ai": count_for_llm(db), "truncated": False}
@@ -286,7 +300,7 @@ def sync_step(db: Session, months: int) -> dict:
     if months not in _listings or time.monotonic() - _listings[months][0] > LISTING_TTL:
         try:
             # "{a b c}" is Gmail's OR
-            ids = _list_ids(service, f"newer_than:{months}m {{{_MONEY_WORDS}}}")
+            ids = _list_ids(service, f"newer_than:{months}m -category:promotions {{{_MONEY_WORDS}}}")
         except HttpError as exc:
             if not _rate_limited(exc):
                 raise
@@ -295,6 +309,7 @@ def sync_step(db: Session, months: int) -> dict:
     listed = _listings[months][1]
 
     known = {em.gmail_message_id: em for em in db.execute(select(EmailMessage)).scalars()}
+    _drop_unlisted(db, known, set(listed), months)
     redo = [mid for mid, em in known.items()
             if em.parse_status != PARSE_DELETED and em.parser_version != PARSER_VERSION]
     # Last, so an email that keeps failing can't hold up the others.

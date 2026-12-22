@@ -77,7 +77,7 @@ Open **Settings**, connect Gmail, pick how far back to read and sync. While the 
 
 ## How emails become transactions
 1. Known senders (Grab, Google Play, BCA, Maybank, Steam, Stripe, 2C2P...) have a template in
-   `parsing/bank_rules.py`. It runs locally. Marketing, failed payments and wallet statements are ignored.
+   `parsing/bank_rules.py`. It runs locally. Gmail's Promotions tab is skipped; other marketing, failed payments and wallet statements are ignored.
 2. Anything unrecognised can go to an LLM, with personal details removed first. Its amount must appear in the email.
 3. A bank alert and the shop's receipt for the same purchase are linked and counted once.
 4. Uncertain results wait in **Review**. Category corrections are remembered per merchant.

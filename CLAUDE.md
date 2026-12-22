@@ -155,5 +155,6 @@ or PII immediately.
 - **Parsing:** one template per known sender in `parsing/bank_rules.py`; marketing, statements and
   wallet top-ups are ignored; unknown formats go to the LLM. Bump `PARSER_VERSION` when results change
   so the next sync repairs older transactions (hand edits are kept).
+- **Gmail's Promotions tab is not read** (chosen 2026-12-22): it held no payments and a third of the mail.
 - **What counts as spending** is defined once, in `services/ledger.py`.
 - Run and test it with the `run-expenses` skill. Never drive the real stack: it holds real data.

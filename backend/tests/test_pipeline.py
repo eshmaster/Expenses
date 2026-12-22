@@ -161,6 +161,20 @@ class Pipeline(unittest.TestCase):
             self.assertLessEqual(1500 * sum(t - 60 < s <= t for s in sent), 6000)
         self.assertLess(sent[-1], 40 / 3 * 60 + 60)  # and no slower than it must be
 
+    def test_promotions_read_earlier_are_dropped_but_not_older_mail(self):
+        now = datetime.now(timezone.utc)
+        with SessionLocal() as db:
+            for mid, days, status in (("promo", 5, "unmatched"), ("old", 300, "unmatched"), ("paid", 5, "parsed")):
+                db.add(EmailMessage(gmail_message_id=mid, parse_status=status, parser_version=gmail.PARSER_VERSION,
+                                    internal_date=now - timedelta(days=days)))
+            db.add(Transaction(gmail_message_id="paid", merchant="Grab", amount=1, currency="MYR", category="Transport",
+                               source="receipt", parser="x", txn_date=now))
+            db.commit()
+        self.assertEqual(self.sync()["for_ai"], 1)  # only "old", outside this sync's range
+        with SessionLocal() as db:
+            got = {e.gmail_message_id: e.parse_status for e in db.scalars(select(EmailMessage))}
+        self.assertEqual(got, {"promo": "ignored", "old": "unmatched", "paid": "parsed"})
+
     def test_short_sync_keeps_a_longer_unfinished_one(self):
         self.account.sync_left, self.account.sync_months = 500, 6
         self.client.post("/api/gmail/sync?months=1")
