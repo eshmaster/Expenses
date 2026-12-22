@@ -25,7 +25,7 @@ from decimal import Decimal
 
 from app.services.parsing import money
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 IGNORE = "ignore"
 
@@ -214,6 +214,28 @@ def _wise(e: Email) -> Outcome:
     return None if re.search(r"transfer|spent|paid", e.subject, re.I) else IGNORE
 
 
+def _foodpanda(e: Email) -> Outcome:
+    # One order sends several emails; only the final receipt has "Shop: Name:".
+    shop = re.search(r"\bShop\s*:?\s*Name\s*:\s*([^\n|]+)", e.text)
+    if not shop:
+        return IGNORE
+    cancelled = re.search(r"cancell?ed", e.subject, re.I)
+    # A cancellation repeats the receipt with negative amounts: money back.
+    total = money.after("Order total", re.sub(r"\b(RM|MYR) ?-(?=\d)", r"\1 ", e.text) if cancelled else e.text)
+    return e.txn(total, re.sub(r"\s*\([^()]*\)\s*$", "", shop.group(1)), "foodpanda:order",
+                 category="Food & Dining", direction="credit" if cancelled else "debit")
+
+
+def _preply(e: Email) -> Outcome:
+    if not re.search(r"has been renewed", e.subject, re.I):
+        return IGNORE  # messages, lesson reminders, failed renewals
+    return e.txn(money.after("Price per month", e.text), "Preply", "preply:renewal", category="Education")
+
+
+def _bill_notice(e: Email) -> Outcome:
+    return IGNORE  # "your bill is ready"; paying it sends a bank alert
+
+
 def _maybank(e: Email) -> Outcome:
     if re.search(r"You have received", e.text, re.I):
         return e.txn(money.after("You have received", e.text), "Incoming transfer",
@@ -255,6 +277,7 @@ def _stripe(e: Email) -> Outcome:
 _TEMPLATES: dict[str, Callable[[Email], Outcome]] = {
     "grab.com": _grab, "google.com": _google_play, "klikbca.com": _bca,
     "bca.co.id": _mybca, "wise.com": _wise,
+    "foodpanda.my": _foodpanda, "preply.com": _preply, "time.com.my": _bill_notice,
     "maybank.com.my": _maybank, "maybank2u.com.my": _maybank,
     "steampowered.com": _steam, "2c2p.com": _2c2p,
 }
@@ -269,7 +292,7 @@ _PROMO = re.compile(
 _RECEIPT_SUBJECT = re.compile(
     r"\b(?:e-?receipt|receipt|resit|invoice|payment (?:was )?(?:succeeded|successful|received|confirmation)|"
     r"order confirm\w*|order (?:has been |was )?received|been funded|bukti pembayaran|struk)\b", re.I)
-_MARKETING_SENDER = re.compile(r"(?:^|[.@])(?:newsletters?|promo|marketing|edm|news|offers?)[.@]", re.I)
+_MARKETING_SENDER = re.compile(r"(?:^|[.@])(?:newsletters?|promo|marketing|emailmarket|edm|news|offers?)[.@]", re.I)
 
 
 def _generic(e: Email) -> Outcome:
@@ -288,12 +311,18 @@ def _generic(e: Email) -> Outcome:
     return e.txn(found, brand, "generic:receipt", confidence=0.8)
 
 
-def parse_transaction_email(
+def parse_transaction_email(*args, **kwargs) -> Outcome:
+    result, text = _parse(*args, **kwargs)
+    # Without an amount there is nothing for the LLM to find, so don't send it.
+    return IGNORE if result is None and not money.amounts_in(text) else result
+
+
+def _parse(
     from_address: str | None,
     subject: str | None,
     body: str | None,
     fallback_date: datetime | None = None,
-) -> Outcome:
+) -> tuple[Outcome, str]:
     name, address = sender_parts(from_address)
     subject = (subject or "").strip()
     if fallback_date and not fallback_date.tzinfo:
@@ -306,7 +335,7 @@ def parse_transaction_email(
         if domain == known or domain.endswith("." + known):
             if template is _google_play and "googleplay" not in address:
                 break
-            return template(e)
+            return template(e), e.text
     if _STRIPE.match(subject):
-        return _stripe(e)
-    return _generic(e)
+        return _stripe(e), e.text
+    return _generic(e), e.text

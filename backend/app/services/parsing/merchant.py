@@ -17,6 +17,7 @@ _CANONICAL: list[tuple[str, str]] = [
     ("OpenAI", r"\bopenai\b"),
     ("YouTube", r"\byoutube\b"),
     ("Instagram", r"\binstagram\b"),
+    ("Truecaller", r"\btruecaller\b"),
     ("LinkedIn", r"\blinkedin\b"),
     ("Steam", r"^steam\b"),
     ("Shopee", r"\bshopee"),
@@ -34,7 +35,7 @@ _CANONICAL: list[tuple[str, str]] = [
 _RULES = [(name, re.compile(rx, re.I)) for name, rx in _CANONICAL]
 
 # Card networks prefix the shop with the processor: "GOOGLE*INSTAGRAM".
-_PROCESSOR = re.compile(r"^(?:google(?: google)?|paypal|sq|sp|stripe|ipay88)\s*\*\s*(?=\S)", re.I)
+_PROCESSOR = re.compile(r"^(?:google(?: google)?|paypal|sq|sp|stripe|ipay88)\s*\*\s*(?=\S)|^google (?!play|one|cloud|workspace|storage|ads)(?=\w)", re.I)
 _LEGAL = re.compile(
     r"\b(?:sdn\.? ?bhd|bhd|pte\.? ?ltd|ltd|inc|llc|gmbh|tbk|opco|lda)\b\.?.*$|^pt\s+", re.I)
 _CODE = re.compile(r"\*\s*\S*\d\S*|#\s*\d+|\b\d{4,}\b")

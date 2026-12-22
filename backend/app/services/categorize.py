@@ -49,11 +49,11 @@ _SEED_RULES = [
           "grocer(?:y|ies)?|supermarket|mydin|indomaret|alfamart|superindo|hypermart|family ?mart|7-eleven", "Groceries"),
     _rule("grab ?food|foodpanda|nando'?s|mcdonald'?s|kfc|starbucks|zus|kopi|tealive|domino'?s|subway|pizza|"
           "burger|bakmi|mie|noodles?|nasi|ayam|chicken|sushi|ramen|steak|bakery|bistro|kitchen|dapur|warung|"
-          "resto(?:ran|rant)?|restaurants?|cafe|caf\u00e9|coffee|makan|kopitiam|mamak|eatery|grill", "Food & Dining"),
+          "resto(?:ran|rant)?|restaurants?|cafe|caf\u00e9|coffee|makan|kopitiam|mamak|eatery|grill|matcha|tea", "Food & Dining"),
     _rule("grab|gojek|uber|bolt|taxi|mrt|lrt|ktm|rapidkl|touch 'n go|petrol|shell|petronas|petron|pertamina|"
           "parking|parkir|toll|tol", "Transport"),
     _rule("chatgpt|openai|claude|anthropic|github|opencode|cursor|google one|google play|icloud|microsoft|adobe|"
-          "notion|figma|proton|brave|vpn|domain|namecheap|hosting|cloud|canva|linkedin|truecaller", "Software"),
+          "notion|figma|proton|brave|vpn|domain|namecheap|hosting|cloud|canva|linkedin|truecaller|getcontact", "Software"),
     _rule("shopee|lazada|tokopedia|zalora|uniqlo|ikea|amazon|shein|temu|blibli|etsy", "Shopping"),
     _rule("netflix|spotify|disney\\+?|youtube|steam|playstation|nintendo|xbox|hbo|viu|discord|mobile legends|"
           "riot|hoyoverse|genshin|wuthering waves|pixiv|itemku|cinema|gsc|tgv|games?|bandcamp", "Entertainment"),

@@ -130,6 +130,21 @@ class Templates(unittest.TestCase):
                     "TRANSACTION DATE 20-Dec-2026 07:07:01 PM\nAMOUNT (RM)\n120.50\nTOTAL AMOUNT (RM)\n120.50")
         self.check(got, "120.50", "MYR", "TNB")
 
+    def test_foodpanda_counts_the_receipt_once_and_refunds_cancellations(self):
+        panda = "foodpanda <no-reply@mail.foodpanda.my>"
+        body = "Order Receipt\nShop:\nName: Burger Test (Contoh Place)\nSubtotal\nRM {0}48.00\nVoucher\nRM -2.00\nOrder total\nRM {0}35.00"
+        self.check(parse(panda, "Thanks for your order!", body.format("")), "35", "MYR", "Burger Test", "Food & Dining")
+        self.check(parse(panda, "Your order was canceled.", body.format("-")), "35", "MYR", "Burger Test",
+                   "Food & Dining", "credit")
+        self.assertEqual(parse(panda, "Your order has been placed.", "Your order from Burger Test\nTotal RM 35.00"), IGNORE)
+
+    def test_preply_renewal_only(self):
+        preply = "Preply <noreply@trans.preply.com>"
+        self.check(parse(preply, "Jane, your subscription has been renewed \U0001f389",
+                         "Monthly lessons:\n4\nPrice per month:\n120.50 MYR\nSubscription renewal date:\n18"),
+                   "120.50", "MYR", "Preply", "Education")
+        self.assertEqual(parse(preply, "New message from X", "Total RM 5.00"), IGNORE)
+
     def test_order_received(self):
         self.check(parse("Tea Shop <a@tea.example>", "Your Tea Shop order has been received!",
                          "Subtotal: RM44.50\nShipping: RM10.00\nTotal: RM54.50"), "54.50", "MYR", "Tea Shop")
@@ -176,7 +191,7 @@ class Templates(unittest.TestCase):
     def test_other_dollars_are_not_usd(self):
         shop = "Shop <a@shop.example>"
         self.check(parse(shop, "Your receipt", "Total: S$5.00"), "5", "SGD", "Shop")
-        self.assertIsNone(parse(shop, "Your receipt", "Total: HK$5.00"))
+        self.assertEqual(parse(shop, "Your receipt", "Total: HK$5.00"), IGNORE)
 
     def test_marketing_is_never_spending(self):
         for sender, subject, body in [
@@ -190,7 +205,9 @@ class Templates(unittest.TestCase):
 
     def test_unknown_formats_go_to_the_llm(self):
         self.assertIsNone(parse("Clinic <hello@clinic.example>", "Your visit today", "Charged RM 80.00"))
-        self.assertIsNone(parse("Shop <a@shop.example>", "Your receipt", "no amount here"))
+        self.assertIsNone(parse("Shop <a@shop.example>", "Your receipt", "You owe: RM 5.00"))
+        # Nothing to extract, so nothing is sent to the LLM.
+        self.assertEqual(parse("Shop <a@shop.example>", "Your receipt", "no amount here"), IGNORE)
 
     def test_lookalike_domain_is_not_trusted(self):
         got = parse("Grab <no-reply@grab.com.evil.example>", "Your Grab E-Receipt", "Your ride\nTotal\nRM 15.00")
@@ -218,6 +235,7 @@ class Helpers(unittest.TestCase):
         for raw, want in {
             "Grab* A-X1Y2Z3W4": "Grab", "GOOGLE*TRUECALLER": "Truecaller", "Google GOOGLE *": "Google Play",
             "OpenAI OpCo, LLC": "OpenAI", "Digi Telecommunications Sdn Bhd-Subang Hi-Tech": "Digi",
+            "Google Getcontact": "Getcontact", "Google One": "Google One", "Truecaller Spa": "Truecaller",
             "Digital Bakery": "Digital Bakery", "KEDAI MAKAN ALI SDN BHD": "Kedai Makan Ali", "": None,
         }.items():
             self.assertEqual(normalize_merchant(raw), want, raw)
