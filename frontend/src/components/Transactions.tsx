@@ -29,7 +29,8 @@ export default function Transactions({ data, category, setCategory, onAdd, onEdi
   const linked = matching.filter((t) => t.duplicate_of_id).length;
   const shown = showLinked ? matching : matching.filter((t) => !t.duplicate_of_id);
   const spent = shown.reduce((sum, t) =>
-    t.direction === "debit" && t.category !== "Transfers" && !t.duplicate_of_id ? sum + Number(t.amount_base ?? 0) : sum, 0);
+    t.category === "Transfers" || t.duplicate_of_id || (t.direction === "credit" && t.category === "Income") ? sum
+      : sum + Number(t.amount_base ?? 0) * (t.direction === "debit" ? 1 : -1), 0); // refunds lower spending
 
   const days = new Map<string, Txn[]>();
   for (const t of shown.slice(0, limit)) {
@@ -62,7 +63,7 @@ export default function Transactions({ data, category, setCategory, onAdd, onEdi
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-4 py-2.5 text-sm text-slate-600">
-          <span>{shown.length} {shown.length === 1 ? "transaction" : "transactions"} · <span className="font-medium tabular-nums text-slate-900">{money(spent, s.base_currency)}</span> spent</span>
+          <span>{shown.length} {shown.length === 1 ? "transaction" : "transactions"} · <span className="font-medium tabular-nums text-slate-900">{money(Math.max(0, spent), s.base_currency)}</span> spent</span>
           {linked > 0 && (
             <label className="flex cursor-pointer items-center gap-2">
               <input type="checkbox" className="h-4 w-4 accent-accent" checked={showLinked} onChange={(e) => setShowLinked(e.target.checked)} />

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Transaction
-from app.services.ledger import BASE_CURRENCY, Entry, entries
+from app.services.ledger import BASE_CURRENCY, Entry, income, spending
 from app.services.timeutil import as_utc, local_now, month_key, recent_months
 
 
@@ -20,13 +20,13 @@ def _ranked(rows: list[Entry], key: str) -> list[dict]:
         totals[getattr(e, key)] += e.amount
         counts[getattr(e, key)] += 1
     ordered = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
-    return [{key: k, "total": str(v), "count": counts[k]} for k, v in ordered]
+    return [{key: k, "total": str(v), "count": counts[k]} for k, v in ordered if v > 0]
 
 
 def build_summary(db: Session, month: str | None = None) -> dict:
     now = local_now()
     month = month or month_key(now)
-    debits, credits = entries(db, "debit"), entries(db, "credit")
+    debits, credits = spending(db), income(db)
 
     by_month: dict[str, Decimal] = defaultdict(Decimal)
     for e in debits:

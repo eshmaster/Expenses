@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import SOURCE_BANK_ALERT, SOURCE_RECEIPT, Transaction
-from app.services.ledger import TRANSFERS
+from app.services.ledger import INCOME, TRANSFERS
 from app.services.timeutil import as_utc
 
 _WINDOW = timedelta(days=2)
@@ -38,9 +39,27 @@ def _match(alert: Transaction, receipt: Transaction) -> int:
     return 0
 
 
+def _mark_own_transfers(rows: list[Transaction]) -> None:
+    """Money sent from the user's BCA through Wise lands in Maybank within
+    minutes, looking like income. The bank doesn't name the sender, so go by
+    timing and value. BCA reports Jakarta time, an hour behind Kuala Lumpur."""
+    sent = [t for t in rows if t.parser == "bca:own" and t.txn_date and t.amount_base]
+    for t in rows:
+        if t.parser != "maybank:received" or t.user_edited or t.category != INCOME or not (t.txn_date and t.amount_base):
+            continue
+        for s in sent:
+            gap = as_utc(t.txn_date) - as_utc(s.txn_date)
+            left = Decimal(t.amount_base) / Decimal(s.amount_base)  # Wise keeps a few percent
+            if timedelta(minutes=-5) <= gap <= timedelta(hours=2) and Decimal("0.9") <= left <= Decimal("1.02"):
+                t.category = TRANSFERS
+                sent.remove(s)
+                break
+
+
 def reconcile(db: Session) -> int:
     """Link every unmatched alert to its receipt. Returns how many were linked."""
     rows = db.execute(select(Transaction)).scalars().all()
+    _mark_own_transfers(rows)
     receipts = [t for t in rows if t.source == SOURCE_RECEIPT and t.txn_date and not t.duplicate_of_id]
     alerts = [t for t in rows if t.source == SOURCE_BANK_ALERT and t.txn_date]
     # A receipt pairs with one alert per sender (a bank and a card processor

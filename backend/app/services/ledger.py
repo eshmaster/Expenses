@@ -19,6 +19,7 @@ from app.services.timeutil import as_utc, month_key
 
 BASE_CURRENCY = "MYR"
 TRANSFERS = "Transfers"
+INCOME = "Income"
 
 
 @dataclass
@@ -55,3 +56,14 @@ def entries(db: Session, direction: str = "debit") -> list[Entry]:
         if t.category != TRANSFERS
     ]
     return sorted(found, key=lambda e: e.when)
+
+
+def spending(db: Session) -> list[Entry]:
+    """Purchases, plus refunds as negative amounts. A cancelled order gives your
+    own money back, so it lowers spending instead of looking like income."""
+    refunds = [Entry(e.txn, e.when, -e.amount) for e in entries(db, "credit") if e.category != INCOME]
+    return sorted(entries(db) + refunds, key=lambda e: e.when)
+
+
+def income(db: Session) -> list[Entry]:
+    return [e for e in entries(db, "credit") if e.category == INCOME]

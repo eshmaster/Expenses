@@ -75,7 +75,9 @@ LLM_MAX_CHARS = 6000  # receipts put the total near the top; the rest is footer
 # leaves out Gmail's Promotions tab: a third of the mail, and no payments in it.
 _MONEY_WORDS = (
     "receipt resit invoice payment paid purchase transaction order refund charged "
-    "debited subscription transaksi pembayaran bayar pesanan struk tagihan total"
+    "debited subscription transaksi pembayaran bayar pesanan struk tagihan total "
+    # Maybank's "You've received money" uses none of the words above.
+    '"received money" "fund transfer" credited transferred'
 )
 
 
@@ -246,7 +248,7 @@ def _store(db: Session, em: EmailMessage, p: ParsedTransaction) -> None:
         "amount": p.amount, "currency": p.currency, "direction": p.direction,
         "txn_date": p.txn_date, "card_last4": p.card_last4, "source": p.source,
         "confidence": p.confidence, "parser": p.parser,
-        "category": categorize(db, merchant, p.direction, p.category),
+        "category": categorize(db, merchant, p.category),
         "amount_base": fx.to_base(db, p.amount, p.currency, p.txn_date),
     }
     txn = _existing(db, em)

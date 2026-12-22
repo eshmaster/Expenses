@@ -4,7 +4,8 @@ Order of precedence when assigning a category to a transaction:
   1. Learned rule  — a merchant the user has previously categorized by hand.
   2. Parser hint   — the email itself says what it was (a GrabFood order).
   3. Seed keyword  — built-in defaults (Grab -> Transport, Netflix -> ...).
-  4. Fallback      — "Income" for credits, otherwise "Other".
+  4. Fallback      — "Other". Only real income gets "Income" (from the parser or
+                     the user); any other money in is a refund.
 
 When the user corrects a category we persist merchant -> category (learn), so the
 next transaction for that merchant is categorized the user's way automatically.
@@ -65,6 +66,11 @@ _SEED_RULES = [
 ]
 
 
+def is_generic(merchant: str) -> bool:
+    """Names shared by unrelated transfers: correcting one says nothing about the rest."""
+    return merchant == "Incoming transfer" or merchant.startswith("Transfer to ")
+
+
 def lookup_learned(db: Session, merchant: str | None) -> str | None:
     if not merchant:
         return None
@@ -73,7 +79,7 @@ def lookup_learned(db: Session, merchant: str | None) -> str | None:
 
 
 def categorize(
-    db: Session, merchant: str | None, direction: str, hint: str | None = None
+    db: Session, merchant: str | None, hint: str | None = None
 ) -> str:
     """`hint` is a category the parser is sure of (a GrabFood order) or the LLM
     suggested; the user's own correction still beats it."""
@@ -81,8 +87,6 @@ def categorize(
         return learned
     if hint in DEFAULT_CATEGORIES and hint != "Other":
         return hint
-    if direction == "credit":
-        return "Income"
     for pattern, category in _SEED_RULES:
         if merchant and pattern.search(merchant):
             return category
@@ -91,7 +95,7 @@ def categorize(
 
 def learn(db: Session, merchant: str | None, category: str) -> None:
     """Remember merchant -> category from a user correction (upsert)."""
-    if not merchant:
+    if not merchant or is_generic(merchant):
         return
     row = db.get(MerchantCategory, merchant)
     if row is None:

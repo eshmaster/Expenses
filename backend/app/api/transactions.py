@@ -11,7 +11,7 @@ from app.db import get_db
 from app.models import PARSE_DELETED, SOURCE_MANUAL, EmailMessage, Transaction
 from app.schemas import TransactionCreate, TransactionUpdate
 from app.services import fx
-from app.services.categorize import categorize, learn
+from app.services.categorize import categorize, is_generic, learn
 from app.services.gmail import unlink_and_delete
 from app.services.timeutil import as_utc, local_now
 
@@ -69,7 +69,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         merchant_raw=merchant, merchant=merchant, amount=payload.amount,
         currency=payload.currency, direction=payload.direction, txn_date=when,
         source=SOURCE_MANUAL, confidence=1.0, parser="manual", user_edited=True,
-        category=payload.category or categorize(db, merchant, payload.direction),
+        category=payload.category or ("Income" if payload.direction == "credit" else categorize(db, merchant)),
         amount_base=fx.to_base(db, payload.amount, payload.currency, when),
     )
     if payload.category:
@@ -94,7 +94,7 @@ def update_transaction(txn_id: int, payload: TransactionUpdate, db: Session = De
         txn.user_edited = True
     if changes.keys() & {"amount", "currency", "txn_date"}:
         txn.amount_base = fx.to_base(db, txn.amount, txn.currency, txn.txn_date)
-    if "category" in changes and txn.merchant:
+    if "category" in changes and txn.merchant and not is_generic(txn.merchant):
         learn(db, txn.merchant, txn.category)
         # Same merchant, same category - except rows corrected individually.
         db.execute(

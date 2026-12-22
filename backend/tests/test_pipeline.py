@@ -175,6 +175,29 @@ class Pipeline(unittest.TestCase):
             got = {e.gmail_message_id: e.parse_status for e in db.scalars(select(EmailMessage))}
         self.assertEqual(got, {"promo": "ignored", "old": "unmatched", "paid": "parsed"})
 
+    def test_money_in_is_income_but_refunds_and_own_transfers_are_not(self):
+        m2u, now = "m2u@maybank.com.my", local_now().replace(day=10, hour=12, minute=0, second=0, microsecond=0)
+        def received(mid, amount, when):
+            self.mail(mid, m2u, "You've received money in your Maybank account",
+                      f"You have received RM {amount} in your account ***4321 on {when:%d %b %Y %H:%M}:16.", now)
+        received("pay", "3000.00", now)
+        received("wise", "240.00", now + timedelta(minutes=2))
+        panda = "foodpanda <no-reply@mail.foodpanda.my>"
+        self.mail("order", panda, "Thanks for your order!", "Shop:\nName: Burger Test\nOrder total\nRM 35.00", now)
+        self.mail("cancel", panda, "Your order was canceled.", "Shop:\nName: Burger Test\nOrder total\nRM -35.00", now)
+        self.mail("sent", "BCA <bca@bca.co.id>", "Internet Transaction Journal",
+                  f"Status\n: Successful\nTransaction Date\n: {now - timedelta(hours=1):%d %b %Y %H:%M}:00\n"
+                  "Beneficiary Name\n: WISE\nAmount\n: IDR 1,000,000.00", now)
+        self.sync()
+        s = self.summary(month=month_key(now))
+        self.assertEqual((Decimal(s["income_base"]), Decimal(s["spend_base"]), s["by_category"]), (3000, 0, []))
+        # Relabelling one incoming transfer must not relabel or teach the others.
+        pay = next(t for t in self.txns() if t["amount"] == "3000.00")
+        self.client.patch(f"/api/transactions/{pay['id']}", json={"category": "Transfers"})
+        received("next", "500.00", now)
+        self.sync()
+        self.assertEqual(Decimal(self.summary(month=month_key(now))["income_base"]), 500)
+
     def test_short_sync_keeps_a_longer_unfinished_one(self):
         self.account.sync_left, self.account.sync_months = 500, 6
         self.client.post("/api/gmail/sync?months=1")
