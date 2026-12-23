@@ -55,7 +55,11 @@ jobs:
           python-version: "3.12"
       - run: pip install pip-audit
       - name: Audit backend requirements
-        run: pip-audit -r backend/requirements.txt --strict
+        # Accepted exception (2026-12-23): CVE-2026-137940, a crash in Pillow's
+        # ImageMath. No fixed release exists yet. Pillow is only here because
+        # reportlab (PDF export) needs it; the app never uses ImageMath and takes
+        # no image uploads. Remove this once a fixed Pillow is out.
+        run: pip-audit -r backend/requirements.txt --strict --ignore-vuln CVE-2026-137940
 
   node-audit:
     name: Frontend dependency audit (npm audit)
